@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import ssl
 import sys
 import urllib.request
 from pathlib import Path
@@ -23,9 +24,19 @@ from . import jades
 from .model import ROOT, load_config
 
 
+def tls_context() -> ssl.SSLContext:
+    # Some Python builds (e.g. python.org on macOS) ship without a usable CA store.
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 def fetch(base: str, name: str) -> bytes:
     if base.startswith(("https://", "http://")):
-        with urllib.request.urlopen(f"{base.rstrip('/')}/{name}", timeout=30) as resp:
+        with urllib.request.urlopen(f"{base.rstrip('/')}/{name}", timeout=30, context=tls_context()) as resp:
             return resp.read()
     return (Path(base) / name).read_bytes()
 
