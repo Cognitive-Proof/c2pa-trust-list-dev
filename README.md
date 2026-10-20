@@ -3,8 +3,9 @@
 Development/test pipeline for publishing the C2PA Trust List and C2PA TSA Trust List as signed
 ETSI TS 119 602 JSON. See [PLAN.md](PLAN.md) for the full design.
 
-**Status:** milestones 1 and 2 are done: build and validation, plus the GCP infrastructure and the dev
-signer certificate. The sign and publish workflow (milestones 3 and 4) is next. All entries are
+**Status:** milestones 1 to 3 are done: build and validation, the GCP infrastructure and dev signer
+certificate, and signing/verification through the KMS HSM key. The publish workflow (milestone 4)
+is next. All entries are
 throwaway test CAs.
 
 ## Layout
@@ -14,7 +15,7 @@ config/lists.yaml          scheme operator details, list names, NextUpdate inter
 entries/<list>/*.yaml      one file per trusted entity (schema: schemas/entry.schema.json)
 certs/<list>/<entity>/     trust anchor certificates (PEM, one per file)
 schemas/trust-list/        vendored from c2pa-org/conformance (see SOURCE)
-trustlist/                 build + validate code
+trustlist/                 build, validate, sign (JAdES/JWS via KMS) and verify
 tools/make_test_ca.py      generates throwaway test CA certs
 tools/devcert.py           creates the self-signed dev signer cert via Cloud KMS
 signer/list-signer.pem     list-signing certificate (public); pin this to verify signatures
@@ -69,6 +70,41 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `C2PA-TRUST-LIST.json` | ETSI TS 119 602 LoTE, all entries including history |
 | `C2PA-TRUST-LIST.pem` | currently trusted anchors only (legacy format, same layout as conformance-public) |
 | `C2PA-TSA-TRUST-LIST.json` / `.pem` | same, for TSA anchors |
+
+## Signing and verifying
+
+```bash
+.venv/bin/python -m trustlist.sign --dist dist --kms-key-version "$(terraform -chdir=infra output -raw kms_key_version)"
+```
+
+```bash
+.venv/bin/python -m trustlist.verify --dist dist
+```
+
+With local user credentials, set `GOOGLE_CLOUD_QUOTA_PROJECT=trust-list-c2pa-dev` first.
+`verify` also takes `--base-url` to check published copies.
+
+Each list gets a `<basename>.jws`: a compact JWS (JAdES baseline B-B style) with an attached payload,
+signed ES384 by the HSM key. The protected header is:
+
+```json
+{"alg":"ES384","typ":"jose","cty":"json","x5c":["<signer cert>"],"x5t#S256":"…","sigT":"2026-10-20T15:51:58Z","crit":["sigT"]}
+```
+
+Verification checks the following:
+- `x5c[0]` is byte-identical to the **pinned** `signer/list-signer.pem`; trust comes from the pin, not from the header.
+- `alg` is ES384, and `sigT` is the only critical header.
+- The certificate is valid at `sigT` and now, and has `digitalSignature` key usage.
+- The signature verifies.
+- The `.json` next to the `.jws` is byte-identical to the signed payload.
+- `NextUpdate` hasn't passed.
+
+`sign` refuses to run if the signer cert has fewer than 30 days left, and it verifies each signature
+before writing it.
+
+**Notes for consumers using a stock JOSE library:**
+- Register `sigT` as an understood critical header; a correct library rejects the token otherwise.
+- Allow headers of about 1 KB, because `x5c` carries the certificate. joserfc's default limit is 512 bytes.
 
 ## What validation checks
 
