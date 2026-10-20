@@ -3,8 +3,9 @@
 Development/test pipeline for publishing the C2PA Trust List and C2PA TSA Trust List as signed
 ETSI TS 119 602 JSON. See [PLAN.md](PLAN.md) for the full design.
 
-**Status:** milestone 1, source data, build and validation. Signing (Cloud KMS HSM) and CDN
-publishing are not wired up yet. All entries are throwaway test CAs.
+**Status:** milestones 1 and 2 are done: build and validation, plus the GCP infrastructure and the dev
+signer certificate. The sign and publish workflow (milestones 3 and 4) is next. All entries are
+throwaway test CAs.
 
 ## Layout
 
@@ -15,6 +16,9 @@ certs/<list>/<entity>/     trust anchor certificates (PEM, one per file)
 schemas/trust-list/        vendored from c2pa-org/conformance (see SOURCE)
 trustlist/                 build + validate code
 tools/make_test_ca.py      generates throwaway test CA certs
+tools/devcert.py           creates the self-signed dev signer cert via Cloud KMS
+signer/list-signer.pem     list-signing certificate (public); pin this to verify signatures
+infra/                     Terraform: KMS HSM key, GitHub OIDC federation, service accounts, bucket
 ```
 
 `<list>` is `claim-signing` (C2PA Trust List) or `tsa` (C2PA TSA Trust List).
@@ -75,3 +79,31 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Not yet checked: the C2PA certificate profiles in `c2pa-org/conformance/docs/cert-profiles`. They
 validate a JSON dump of the certificate whose generator tool isn't published in that repo.
+
+## List-signing certificate (dev)
+
+`signer/list-signer.pem` is a **self-signed** certificate for the Cloud KMS HSM key
+`projects/trust-list-c2pa-dev/locations/us/keyRings/trust-list/cryptoKeys/list-signer` (ECC P-384).
+
+- Subject: `CN=C2PA Trust List Signer DEV, O=Cognitive Proof, C=US`
+- Validity: 2026-10-20 to 2027-10-20 (1 year)
+- SHA-256: `35:18:62:22:C9:10:45:B9:84:5D:0C:8A:FB:B6:85:AD:9A:36:CF:79:9B:62:DC:E5:44:8E:81:BC:67:11:21:E0`
+
+The production certificate will be issued by SSL.com for the same kind of key.
+
+## Infrastructure
+
+```bash
+terraform -chdir=infra init
+```
+
+```bash
+terraform -chdir=infra plan
+```
+
+Project `trust-list-c2pa-dev` overrides the org's domain-restricted sharing policy, for this project
+only, so the bucket can be public. The Terraform outputs are stored as `GCP_*` GitHub Actions
+variables. GitHub can get credentials only for `main` of this repo running in the `production`
+environment.
+
+Lists will be served from `https://storage.googleapis.com/trust-list-c2pa-dev-lists/`.

@@ -36,9 +36,9 @@ variable "bucket_name" {
 
 variable "manage_org_policy_overrides" {
   description = <<-EOT
-    Set true if the organization enforces public access prevention or domain-restricted sharing
-    (Google's default for newer orgs), which would block the public bucket. Needs roles/orgpolicy.policyAdmin.
+    Override iam.allowedPolicyMemberDomains (domain-restricted sharing) for this project only so the
+    bucket can grant allUsers read. Needs roles/orgpolicy.policyAdmin. Approved for trust-list-c2pa-dev.
   EOT
   type        = bool
-  default     = false
+  default     = true
 }

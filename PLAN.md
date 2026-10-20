@@ -88,7 +88,7 @@ Store all of this as Terraform in `infra/` so prod can be reproduced.
 ## GitHub setup
 
 - Branch protection on `main`: PR required, at least one review (CODEOWNERS), required status checks (`pr.yml`), no force-push, signed commits optional.
-- GitHub **Environment `production`** with required reviewers. The sign and publish jobs run in it, which gives a second human gate before the HSM is used.
+- GitHub **Environment `production`**, restricted to `main`. The sign and publish jobs run in it. Required reviewers aren't available for private repos on the org's Free plan, so for now the merge to `main` is the only gate.
 - `permissions: id-token: write, contents: read` only on the publish job.
 - No long-lived secrets. Only non-secret vars: WIF provider, service accounts, key resource name, bucket.
 - Pin actions by SHA (`google-github-actions/auth`, `setup-gcloud`).
@@ -128,7 +128,7 @@ Steps:
 ## Milestones
 
 1. **Scaffold. Done (local).** Repo layout, vendored schemas, `trustlist/build.py` and `trustlist/validate.py`, throwaway test CA entries, tests, `pr.yml`.
-2. **GCP infra.** Terraform for KMS HSM key, WIF, service accounts, bucket, and CDN. Manual test of `gcloud kms asymmetric-sign`. Generate the 1-year self-signed dev signer cert with `tools/devcert.py`.
+2. **GCP infra. Done.** Terraform for KMS HSM key, WIF, service accounts, bucket, and CDN. Manual test of `gcloud kms asymmetric-sign`. Generate the 1-year self-signed dev signer cert with `tools/devcert.py`.
 3. **Signing.** `sign.py` and `verify.py`, with unit tests that verify against `cryptography` and a JOSE library.
 4. **Publish workflow.** Push to main produces a signed list on the CDN, followed by post-publish verification.
 5. **Re-issue cron and monitoring.** Scheduled re-sign before `NextUpdate`, plus an alert if the CDN copy is stale or fails to verify.

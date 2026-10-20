@@ -1,6 +1,7 @@
 locals {
   services = [
     "cloudkms.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "sts.googleapis.com",
@@ -102,11 +103,11 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   attribute_mapping = {
-    "google.subject"           = "assertion.sub"
-    "attribute.repository"     = "assertion.repository"
-    "attribute.repository_id"  = "assertion.repository_id"
-    "attribute.ref"            = "assertion.ref"
-    "attribute.environment"    = "assertion.environment"
+    "google.subject"          = "assertion.sub"
+    "attribute.repository"    = "assertion.repository"
+    "attribute.repository_id" = "assertion.repository_id"
+    "attribute.ref"           = "assertion.ref"
+    "attribute.environment"   = "assertion.environment"
   }
 
   # Only main of this exact repo, running in the protected environment, can get a token.
@@ -163,7 +164,7 @@ resource "google_storage_bucket" "lists" {
     }
   }
 
-  depends_on = [google_project_service.enabled, google_org_policy_policy.public_access_prevention]
+  depends_on = [google_project_service.enabled]
 }
 
 resource "google_storage_bucket_iam_member" "public_read" {
@@ -173,19 +174,10 @@ resource "google_storage_bucket_iam_member" "public_read" {
   depends_on = [google_org_policy_policy.allowed_member_domains]
 }
 
-# --- Optional project-level org policy overrides ----------------------------
-
-resource "google_org_policy_policy" "public_access_prevention" {
-  count  = var.manage_org_policy_overrides ? 1 : 0
-  name   = "projects/${var.project_id}/policies/storage.publicAccessPrevention"
-  parent = "projects/${var.project_id}"
-  spec {
-    rules {
-      enforce = "FALSE"
-    }
-  }
-  depends_on = [google_project_service.enabled]
-}
+# --- Project-level org policy override -------------------------------------
+# The org restricts IAM members to its own Workspace customer, which blocks allUsers.
+# This legacy constraint can't allow just allUsers, so the override is allow_all for
+# this project only. Everything in this project's IAM is managed by this Terraform.
 
 resource "google_org_policy_policy" "allowed_member_domains" {
   count  = var.manage_org_policy_overrides ? 1 : 0

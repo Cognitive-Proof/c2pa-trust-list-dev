@@ -13,4 +13,8 @@ terraform {
 
 provider "google" {
   project = var.project_id
+
+  # Some APIs (e.g. Org Policy) need a quota project when using user ADC.
+  billing_project       = var.project_id
+  user_project_override = true
 }

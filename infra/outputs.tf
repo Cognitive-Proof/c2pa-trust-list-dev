@@ -14,7 +14,7 @@ output "publisher_service_account" {
 
 output "kms_key_version" {
   description = "Full resource name of the primary key version used for signing."
-  value       = data.google_kms_crypto_key_version.list_signer.id
+  value       = trimprefix(data.google_kms_crypto_key_version.list_signer.id, "//cloudkms.googleapis.com/v1/")
 }
 
 output "bucket" {
