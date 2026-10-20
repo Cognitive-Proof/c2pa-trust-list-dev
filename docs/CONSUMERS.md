@@ -103,7 +103,7 @@ In c2pa-rs, load the same PEM contents into the `trust.trust_anchors` setting.
 Pointing `--trust_anchors` straight at `latest/C2PA-TRUST-LIST.pem` also works. However, that file
 has no signature of its own: you would be trusting only HTTPS and the bucket.
 
-### End-to-end check (2026-10-20, c2patool 0.27.22)
+### End-to-end check (2026-10-20, c2patool 0.27.22; re-run on sequence 7)
 
 I issued a C2PA claim-signing certificate (EKU `1.3.6.1.4.1.62558.2.1` + `emailProtection`) under
 **Example CA Gamma (TEST)**, which is on the dev list. I signed a PNG with it and validated it with
@@ -113,9 +113,10 @@ I issued a C2PA claim-signing certificate (EKU `1.3.6.1.4.1.62558.2.1` + `emailP
 |---|---|
 | c2patool defaults (none) | `Valid`, `signingCredential.untrusted` |
 | official C2PA list (`conformance-public`), which doesn't include Gamma | `Valid`, `signingCredential.untrusted` |
-| this repo's published `latest/C2PA-TRUST-LIST.pem` (sequence 4) | **`Trusted`, `signingCredential.trusted`** |
+| this repo's published `latest/C2PA-TRUST-LIST.pem` (sequences 4 and 7) | **`Trusted`, `signingCredential.trusted`** |
 | PEM derived from the verified JWS (`verify --write-pem`) | **`Trusted`, `signingCredential.trusted`** |
 | local build with Gamma marked `untrusted` | `Valid`, `signingCredential.untrusted` |
+| TSA anchors (from the verified sequence 7) used as signer anchors | `Valid`, `signingCredential.untrusted` |
 
 ## 4. Refresh and caching
 
