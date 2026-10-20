@@ -38,7 +38,7 @@ certs/
   claim-signing/<ca-slug>/*.pem   # trust anchor certs
   tsa/<ca-slug>/*.pem
 schemas/                          # vendored copy of conformance/schemas/trust-list (pinned commit)
-scripts/
+trustlist/
   build.py      # entries + certs → LoTE JSON (adapted from conformance converter)
   validate.py   # schema + cert-profile + sanity checks
   sign.py       # JAdES compact/detached JWS via Cloud KMS asymmetricSign
