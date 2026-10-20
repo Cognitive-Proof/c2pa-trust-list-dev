@@ -1,0 +1,22 @@
+# Scheme-level settings for each published list.
+# Entries live in entries/<list-id>/*.yaml; certificates in certs/<list-id>/.
+
+scheme_operator:
+  name: "C2PA - Coalition for Content Provenance and Authenticity (DEV / TEST)"
+  information_uri: "https://c2pa.org/conformance"
+  email: "mailto:conformance@c2pa.org"
+  address:
+    street: "548 Market Street, PMB 57274"
+    locality: "San Francisco"
+    country: "US"
+
+# Days between ListIssueDateTime and NextUpdate. Open question for C2PA.
+next_update_days: 30
+
+lists:
+  claim-signing:
+    scheme_name: "C2PA Trust List (DEV)"
+    basename: "C2PA-TRUST-LIST"
+  tsa:
+    scheme_name: "C2PA TSA Trust List (DEV)"
+    basename: "C2PA-TSA-TRUST-LIST"

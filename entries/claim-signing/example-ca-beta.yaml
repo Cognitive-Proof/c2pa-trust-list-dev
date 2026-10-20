@@ -1,0 +1,21 @@
+# TEST DATA: throwaway certificates, private keys discarded.
+# Shows a root that was trusted and later removed (kept in history for long-term validation).
+name: Example CA Beta (TEST)
+info_uri: https://beta.example.com/c2pa
+contact: mailto:pki@beta.example.com
+address:
+  street: 2 Example Avenue
+  locality: Shelbyville
+  country: US
+services:
+  - cert: certs/claim-signing/example-ca-beta/root-g1.pem
+    status_history:
+      - status: trusted
+        since: "2026-10-20T00:00:00Z"
+      - status: untrusted
+        since: "2026-10-20T12:00:00Z"
+        note: Replaced by G2 (test scenario)
+  - cert: certs/claim-signing/example-ca-beta/root-g2.pem
+    status_history:
+      - status: trusted
+        since: "2026-10-20T12:00:00Z"

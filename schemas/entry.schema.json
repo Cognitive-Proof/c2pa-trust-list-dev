@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trusted entity source entry",
+  "description": "One file per trusted entity under entries/<list-id>/. Built into an ETSI TS 119 602 TrustedEntity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "info_uri", "contact", "address", "services"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "info_uri": { "type": "string", "pattern": "^https://" },
+    "contact": { "type": "string", "pattern": "^(mailto:|https://)" },
+    "address": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["street", "country"],
+      "properties": {
+        "street": { "type": "string", "minLength": 1 },
+        "locality": { "type": "string" },
+        "state": { "type": "string" },
+        "postal_code": { "type": "string" },
+        "country": { "type": "string", "pattern": "^[A-Z]{2}$" }
+      }
+    },
+    "services": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cert", "status_history"],
+        "properties": {
+          "name": { "type": "string", "description": "Defaults to the certificate's subject CN." },
+          "cert": { "type": "string", "pattern": "^certs/[a-z0-9-]+/.+\\.pem$" },
+          "status_history": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Oldest first. The last item is the current status.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "since"],
+              "properties": {
+                "status": { "enum": ["trusted", "untrusted"] },
+                "since": { "type": "string", "format": "date-time" },
+                "note": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

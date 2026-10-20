@@ -1,0 +1,13 @@
+# TEST DATA: throwaway certificate, private key discarded.
+name: Example TSA (TEST)
+info_uri: https://tsa.example.com/c2pa
+contact: mailto:pki@tsa.example.com
+address:
+  street: 3 Example Road
+  locality: Capital City
+  country: US
+services:
+  - cert: certs/tsa/example-tsa/root-g1.pem
+    status_history:
+      - status: trusted
+        since: "2026-10-20T00:00:00Z"

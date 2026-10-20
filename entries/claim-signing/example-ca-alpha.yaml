@@ -1,0 +1,13 @@
+# TEST DATA: throwaway certificate, private key discarded.
+name: Example CA Alpha (TEST)
+info_uri: https://alpha.example.com/c2pa
+contact: mailto:pki@alpha.example.com
+address:
+  street: 1 Example Street
+  locality: Springfield
+  country: US
+services:
+  - cert: certs/claim-signing/example-ca-alpha/root-g1.pem
+    status_history:
+      - status: trusted
+        since: "2026-10-20T00:00:00Z"
