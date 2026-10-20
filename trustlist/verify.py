@@ -4,8 +4,12 @@ Usage:
   python -m trustlist.verify --dist dist                    # local files
   python -m trustlist.verify --base-url https://.../v1/latest  # published copies
 
-Checks for each list: the JWS verifies against the pinned cert, the signed payload is
-byte-identical to the published .json, and the list hasn't passed its NextUpdate.
+Checks for each list:
+- the JWS verifies against the pinned cert;
+- the signed payload IS the expected list (its SchemeName must match; both lists share one
+  signing key, so without this a valid TSA list could be served as the claim-signing list);
+- the published .json is byte-identical to the signed payload;
+- the list hasn't passed its NextUpdate.
 
 Options for consumers:
   --write-pem DIR     write <basename>.pem with the currently trusted anchors, taken from the
@@ -22,6 +26,7 @@ import json
 import ssl
 import sys
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography import x509
@@ -62,33 +67,64 @@ def trusted_pem(lote: dict) -> str:
     return "".join(blocks)
 
 
-def verify_list(
-    base: str,
-    basename: str,
-    cert: x509.Certificate,
-    now: dt.datetime,
-    min_sequence: int = 0,
-    write_pem: Path | None = None,
-) -> str:
+@dataclass
+class SignedList:
+    lote: dict
+    info: dict
+    signing_time: dt.datetime
+
+    @property
+    def sequence(self) -> int:
+        return self.info["LoTESequenceNumber"]
+
+    @property
+    def next_update(self) -> dt.datetime:
+        return dt.datetime.fromisoformat(self.info["NextUpdate"].replace("Z", "+00:00"))
+
+
+def load_signed_list(
+    base: str, list_cfg: dict, cert: x509.Certificate, now: dt.datetime, require_fresh: bool = True
+) -> SignedList:
+    """Fetch <basename>.jws and .json from `base`, verify them, and check the list's identity.
+
+    Raises jades.VerificationError (or OSError for fetch problems).
+    """
+    basename = list_cfg["basename"]
     result = jades.verify(fetch(base, f"{basename}.jws").decode("ascii"), cert, at=now)
     if fetch(base, f"{basename}.json") != result.payload:
         raise jades.VerificationError(f"{basename}.json differs from the signed payload")
 
     lote = json.loads(result.payload)
     info = lote["LoTE"]["ListAndSchemeInformation"]
-    next_update = dt.datetime.fromisoformat(info["NextUpdate"].replace("Z", "+00:00"))
-    if now > next_update:
-        raise jades.VerificationError(f"{basename} is stale: NextUpdate {info['NextUpdate']} has passed")
-    if info["LoTESequenceNumber"] < min_sequence:
+    names = {n.get("value") for n in info.get("SchemeName", []) if n.get("lang") == "en"}
+    if names != {list_cfg["scheme_name"]}:
         raise jades.VerificationError(
-            f"{basename} sequence {info['LoTESequenceNumber']} is older than {min_sequence} (rollback?)"
+            f"{basename} holds the wrong list: SchemeName {sorted(names)}, expected {list_cfg['scheme_name']!r}"
         )
+    signed = SignedList(lote=lote, info=info, signing_time=result.signing_time)
+    if require_fresh and now > signed.next_update:
+        raise jades.VerificationError(f"{basename} is stale: NextUpdate {info['NextUpdate']} has passed")
+    return signed
+
+
+def verify_list(
+    base: str,
+    list_cfg: dict,
+    cert: x509.Certificate,
+    now: dt.datetime,
+    min_sequence: int = 0,
+    write_pem: Path | None = None,
+) -> str:
+    basename = list_cfg["basename"]
+    signed = load_signed_list(base, list_cfg, cert, now)
+    if signed.sequence < min_sequence:
+        raise jades.VerificationError(f"{basename} sequence {signed.sequence} is older than {min_sequence} (rollback?)")
     if write_pem:
         write_pem.mkdir(parents=True, exist_ok=True)
-        (write_pem / f"{basename}.pem").write_text(trusted_pem(lote), encoding="ascii")
+        (write_pem / f"{basename}.pem").write_text(trusted_pem(signed.lote), encoding="ascii")
     return (
-        f"{basename}: OK (seq {info['LoTESequenceNumber']}, issued {info['ListIssueDateTime']}, "
-        f"signed {jades.iso(result.signing_time)}, next update {info['NextUpdate']})"
+        f"{basename}: OK (seq {signed.sequence}, issued {signed.info['ListIssueDateTime']}, "
+        f"signed {jades.iso(signed.signing_time)}, next update {signed.info['NextUpdate']})"
     )
 
 
@@ -108,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = False
     for list_cfg in load_config()["lists"].values():
         try:
-            print(verify_list(base, list_cfg["basename"], cert, now, args.min_sequence, args.write_pem))
+            print(verify_list(base, list_cfg, cert, now, args.min_sequence, args.write_pem))
         except (jades.VerificationError, OSError, KeyError, ValueError) as exc:
             print(f"{list_cfg['basename']}: FAILED: {exc}")
             failed = True

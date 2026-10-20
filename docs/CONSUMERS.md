@@ -13,11 +13,11 @@ Base URL: `https://storage.googleapis.com/trust-list-c2pa-dev-lists/v1`
 | Path | Use |
 |---|---|
 | `latest/<file>` | Current lists; cached up to 60 s |
-| `seq/<N>/<file>` | Every published version, write-once, immutable |
+| `seq/<N>/<file>` | Every published version; write-once for the publishing account (project owners could still delete) |
 
 | File | What it is | Signed? |
 |---|---|---|
-| `C2PA-TRUST-LIST.jws` | ETSI TS 119 602 list of claim-signing CA anchors, as a compact JWS (ES384, JAdES-style) | **Yes, authoritative** |
+| `C2PA-TRUST-LIST.jws` | ETSI TS 119 602 list of claim-signing CA anchors, as a compact JWS (ES384, JAdES `iat` signing time) | **Yes, authoritative** |
 | `C2PA-TRUST-LIST.json` | Same payload, unwrapped, for reading | Covered by the `.jws` (byte-identical) |
 | `C2PA-TRUST-LIST.pem` | Currently trusted anchors only, legacy PEM format | **No** |
 | `C2PA-TSA-TRUST-LIST.{jws,json,pem}` | Same, for time-stamping CA anchors | as above |
@@ -44,13 +44,19 @@ The private key is a Google Cloud KMS HSM key (ECC P-384) and has never been exp
 A verifier **must** do all of the following:
 
 1. Parse `<list>.jws` as a compact JWS. Accept only `alg: ES384`.
-2. Treat `sigT` (JAdES claimed signing time) as understood, and reject any other entry in `crit`.
+2. Read the claimed signing time: the integer `iat` (JAdES, ETSI TS 119 182-1 V1.2.1 clause 5.1.11).
+   Lists signed before sequence 6 carry the legacy `sigT` (RFC 3339, listed in `crit`) instead; accept
+   that form too. Require exactly one of the two, and reject any other entry in `crit`.
 3. Require `x5c[0]` to be byte-identical to the pinned certificate, and `x5t#S256` to match it.
-4. Check that the pinned certificate is valid at `sigT` and at the current time.
+4. Check that the pinned certificate is valid at the signing time **and** at the current time.
 5. Verify the signature.
-6. Use the **payload of the JWS** as the list. If you also fetch `<list>.json`, it must be byte-identical.
-7. Reject the list if the current time is past `ListAndSchemeInformation.NextUpdate`.
-8. Remember the highest `LoTESequenceNumber` you've accepted, and reject anything lower (rollback protection).
+6. Check the payload is the list you asked for. Both lists are signed with the same key, so require
+   `ListAndSchemeInformation.SchemeName` (lang `en`) to be exactly `C2PA Trust List (DEV)` for
+   `C2PA-TRUST-LIST`, or `C2PA TSA Trust List (DEV)` for `C2PA-TSA-TRUST-LIST`.
+7. Use the **payload of the JWS** as the list. If you also fetch `<list>.json`, it must be byte-identical.
+8. Reject the list if the current time is past `ListAndSchemeInformation.NextUpdate`.
+9. Remember the highest `LoTESequenceNumber` you've accepted, and reject anything lower (rollback
+   protection). Numbers always increase but may skip one after a failed upload.
 
 ### Python (this repo)
 
@@ -64,24 +70,23 @@ contain the currently trusted anchors, taken **from the verified signed payload*
 
 ### Node (stock `jose` library)
 
-See [examples/verify.mjs](examples/verify.mjs):
+[examples/verify.mjs](examples/verify.mjs) implements all nine checks above:
 
 ```bash
-cd docs/examples && npm install && node verify.mjs
+cd docs/examples && npm install && node verify.mjs [baseUrlOrDir] [pinnedCert] [minSequence]
 ```
 
-The key call is:
-
-```js
-await compactVerify(jws, await importX509(pinnedPem, "ES384"), { algorithms: ["ES384"], crit: { sigT: true } });
-```
-
-Without `crit: { sigT: true }`, jose correctly rejects the list
-(`Extension Header Parameter "sigT" is not recognized`).
+`jose`'s `compactVerify` covers only checks 1 and 5. Passing `crit: { sigT: true }` lets it accept the
+legacy lists, but jose doesn't check what `sigT` (or `iat`) *means*. The example does checks 2–4 and
+6–9 itself, and CI runs it against good, expired-certificate, swapped-list and rollback fixtures.
 
 ### Other JOSE libraries
 
-- Register `sigT` as an understood critical header parameter. A correct library rejects the token otherwise.
+- A JOSE library verifies the signature only; checks 2–4 and 6–9 are yours to implement.
+- Libraries that check headers strictly may not know `iat` as a JWS header. Python `joserfc` needs it
+  registered: `HeaderParameter("claimed signing time", "int")`.
+- For the legacy lists, register `sigT` as an understood critical header; a correct library rejects
+  those tokens otherwise.
 - Allow protected headers of about 1 KB, because `x5c` carries the certificate. Python `joserfc` defaults to 512 bytes; set `registry.max_header_length = 4096`.
 
 ## 3. Use with c2patool / c2pa-rs
@@ -129,5 +134,5 @@ I issued a C2PA claim-signing certificate (EKU `1.3.6.1.4.1.62558.2.1` + `emailP
   trusted when a signature (or its time-stamp) was made.
 - **The TSA list isn't wired into c2patool.** `c2patool trust` takes only signer anchors. Validators
   that check TSA trust should load `C2PA-TSA-TRUST-LIST` separately.
-- **The JAdES header profile is provisional.** The header set `{alg, typ, cty, x5c, x5t#S256, sigT, crit}`
+- **The JAdES header profile is provisional.** The header set `{alg, typ, cty, x5c, x5t#S256, iat}`
   may change once C2PA confirms what ETSI TS 119 602 requires for JSON lists.

@@ -22,9 +22,32 @@ jobs:
         run: python -m pytest -q
       - name: Build lists (unsigned preview)
         run: python -m trustlist.build --out dist --sequence 1
-      - name: Validate sources and built lists
-        run: python -m trustlist.validate --dist dist
+      - name: Validate sources, built lists, and history against the published lists
+        run: python -m trustlist.validate --dist dist --previous "${{ vars.GCP_PUBLIC_BASE_URL }}/v1/latest"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trust-lists-preview
           path: dist/
+
+  node-example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - name: Check docs/examples/verify.mjs accepts good lists and rejects bad ones
+        run: |
+          set -u
+          python tools/node_example_fixtures.py "$RUNNER_TEMP/fx"
+          cd docs/examples && npm install --no-audit --no-fund
+          expect() { want=$1; shift; node verify.mjs "$@"; got=$?; [ "$got" = "$want" ] || { echo "::error::expected exit $want, got $got for $*"; exit 1; }; }
+          expect 0 "$RUNNER_TEMP/fx/good"    "$RUNNER_TEMP/fx/good/signer.pem" 9
+          expect 1 "$RUNNER_TEMP/fx/good"    "$RUNNER_TEMP/fx/good/signer.pem" 10
+          expect 1 "$RUNNER_TEMP/fx/expired" "$RUNNER_TEMP/fx/expired/signer.pem"
+          expect 1 "$RUNNER_TEMP/fx/swapped" "$RUNNER_TEMP/fx/swapped/signer.pem"

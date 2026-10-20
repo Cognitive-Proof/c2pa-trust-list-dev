@@ -1,7 +1,11 @@
-"""JAdES (ETSI TS 119 182-1) baseline B-B compact JWS over a trust list, ES384.
+"""Compact JWS over a trust list, ES384, with JAdES (ETSI TS 119 182-1 V1.2.1) signed header parameters.
 
-Header: alg, typ, cty, x5c (signer cert), x5t#S256, sigT (claimed signing time), crit=["sigT"].
-The exact header set ETSI TS 119 602 expects for JSON lists is still an open question for C2PA.
+New signatures carry: alg, typ, cty, x5c (signer cert), x5t#S256, iat (claimed signing time,
+integer seconds; clause 5.1.11). Since 2025-07-15, JAdES forbids sigT in new signatures
+(clause 5.2.1), but validators must still process it, so verification accepts a legacy
+sigT (RFC 3339 string, listed in crit) on lists signed before this change.
+
+The full header profile ETSI TS 119 602 expects for JSON lists is still an open question for C2PA.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 ALG = "ES384"
 COORD_BYTES = 48  # P-384
-UNDERSTOOD_CRIT = {"sigT"}
+UNDERSTOOD_CRIT = {"sigT"}  # legacy signatures only
 
 
 class VerificationError(Exception):
@@ -91,8 +95,7 @@ def sign(payload: bytes, cert: x509.Certificate, signer: Signer, signing_time: d
         "cty": "json",
         "x5c": [base64.b64encode(der).decode("ascii")],
         "x5t#S256": b64url(hashlib.sha256(der).digest()),
-        "sigT": iso(signing_time),
-        "crit": ["sigT"],
+        "iat": int(signing_time.timestamp()),
     }
     signing_input = f"{b64url(json.dumps(header, separators=(',', ':')).encode())}.{b64url(payload)}"
     der_sig = signer.sign_digest(hashlib.sha384(signing_input.encode("ascii")).digest())
@@ -101,6 +104,27 @@ def sign(payload: bytes, cert: x509.Certificate, signer: Signer, signing_time: d
     # Never emit a signature we can't verify (e.g. wrong KMS key for this cert).
     verify(jws, cert, at=signing_time)
     return jws
+
+
+def claimed_signing_time(header: dict) -> dt.datetime:
+    """iat (integer seconds, current JAdES) or, for legacy signatures only, sigT (RFC 3339)."""
+    has_iat, has_sigt = "iat" in header, "sigT" in header
+    if has_iat == has_sigt:
+        raise VerificationError("exactly one of iat or sigT (legacy) must be present")
+    if has_iat:
+        iat = header["iat"]
+        if type(iat) is not int:  # rejects floats, strings and booleans
+            raise VerificationError(f"iat must be an integer, got {iat!r}")
+        return dt.datetime.fromtimestamp(iat, dt.timezone.utc)
+    if "sigT" not in header.get("crit", []):
+        raise VerificationError("legacy sigT must be listed in crit")
+    try:
+        t = dt.datetime.fromisoformat(header["sigT"].replace("Z", "+00:00"))
+    except (ValueError, AttributeError) as exc:
+        raise VerificationError(f"bad sigT: {header['sigT']!r}") from exc
+    if t.tzinfo is None:
+        raise VerificationError(f"sigT must be UTC: {header['sigT']!r}")
+    return t
 
 
 @dataclass
@@ -130,8 +154,8 @@ def verify(jws: str, pinned_cert: x509.Certificate, at: dt.datetime | None = Non
     crit = header.get("crit", [])
     if not isinstance(crit, list) or set(crit) - UNDERSTOOD_CRIT:
         raise VerificationError(f"unsupported critical headers: {crit}")
-    if "sigT" not in crit or "sigT" not in header:
-        raise VerificationError("sigT must be present and listed in crit")
+    if any(name not in header for name in crit):
+        raise VerificationError(f"critical header listed in crit but missing: {crit}")
 
     pinned_der = pinned_cert.public_bytes(serialization.Encoding.DER)
     x5c = header.get("x5c") or []
@@ -140,13 +164,10 @@ def verify(jws: str, pinned_cert: x509.Certificate, at: dt.datetime | None = Non
     if header.get("x5t#S256") != b64url(hashlib.sha256(pinned_der).digest()):
         raise VerificationError("x5t#S256 does not match the pinned signer certificate")
 
-    try:
-        signing_time = dt.datetime.fromisoformat(header["sigT"].replace("Z", "+00:00"))
-    except (ValueError, AttributeError) as exc:
-        raise VerificationError(f"bad sigT: {header.get('sigT')!r}") from exc
+    signing_time = claimed_signing_time(header)
     when = at or signing_time
     if not (pinned_cert.not_valid_before_utc <= signing_time <= pinned_cert.not_valid_after_utc):
-        raise VerificationError(f"sigT {iso(signing_time)} is outside the signer certificate validity")
+        raise VerificationError(f"signing time {iso(signing_time)} is outside the signer certificate validity")
     if not (pinned_cert.not_valid_before_utc <= when <= pinned_cert.not_valid_after_utc):
         raise VerificationError(f"signer certificate is not valid at {iso(when)}")
     ku = pinned_cert.extensions.get_extension_for_class(x509.KeyUsage).value

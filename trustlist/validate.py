@@ -1,6 +1,10 @@
 """Validate source entries and, optionally, built lists.
 
-Usage: python -m trustlist.validate [--dist dist]
+Usage: python -m trustlist.validate [--dist dist [--previous BASE_URL_OR_DIR]]
+
+--previous compares the built lists with the last published (signed) lists and fails if any
+anchor that was published before is missing, or if its trust history was rewritten rather than
+appended to. Historical trust windows are needed for long-term validation, so they may only grow.
 
 Exit status is non-zero if any error is found. Warnings are printed but do not fail.
 """
@@ -11,6 +15,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+import urllib.error
 from pathlib import Path
 
 import jsonschema
@@ -137,8 +142,14 @@ def validate_sources(report: Report, now: dt.datetime, root: Path = ROOT) -> Non
                         report.error(f"{svc_where}: consecutive '{cur.status}' entries in status_history")
                 if svc.history[0].status != "trusted":
                     report.error(f"{svc_where}: status_history must start with 'trusted'")
-                if svc.current.since > now:
-                    report.warn(f"{svc_where}: current status starts in the future ({svc.current.since:%Y-%m-%d})")
+                # The last history entry is what gets published, so a future-dated change would take
+                # effect at the next publish, not on its date. Merge such changes on or after their date.
+                for h in svc.history:
+                    if h.since > now:
+                        report.error(
+                            f"{svc_where}: '{h.status}' since {h.since:%Y-%m-%dT%H:%M:%SZ} is in the future; "
+                            "merge it on or after that time"
+                        )
 
                 check_cert(report, svc_where, svc.cert, svc.current.status == "trusted", now)
 
@@ -186,16 +197,74 @@ def validate_dist(report: Report, dist: Path, root: Path = ROOT) -> None:
             report.error(f"{rel(pem_path)}: has {pem_count} certificates but {rel(json_path)} has {trusted} trusted")
 
 
+def anchor_histories(lote: dict) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """Map each anchor certificate (base64 DER) to (service name, [(status, since), ...] oldest first)."""
+    out = {}
+    for te in lote["LoTE"].get("TrustedEntitiesList", []):
+        for svc in te["TrustedEntityServices"]:
+            info = svc["ServiceInformation"]
+            history = [(h["ServiceStatus"], h["StatusStartingTime"]) for h in reversed(svc.get("ServiceHistory", []))]
+            history.append((info.get("ServiceStatus"), info.get("StatusStartingTime")))
+            for c in info["ServiceDigitalIdentity"].get("X509Certificates", []):
+                out[c["val"]] = (info["ServiceName"][0]["value"], history)
+    return out
+
+
+def validate_history(
+    report: Report, dist: Path, previous: str, cert: x509.Certificate, now: dt.datetime, root: Path = ROOT
+) -> None:
+    from . import jades
+    from .verify import load_signed_list
+
+    for list_cfg in load_config(root)["lists"].values():
+        name = list_cfg["basename"]
+        try:
+            prev = load_signed_list(previous, list_cfg, cert, now, require_fresh=False)
+        except (FileNotFoundError, urllib.error.HTTPError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code != 404:
+                report.error(f"{name}: cannot fetch previous list from {previous}: {exc}")
+            else:
+                report.warn(f"{name}: no previous list at {previous}; history check skipped (first publish?)")
+            continue
+        except (jades.VerificationError, OSError, KeyError, ValueError) as exc:
+            # Fail closed: without a verified baseline we cannot tell what is being removed.
+            report.error(f"{name}: previous list at {previous} did not verify: {exc}")
+            continue
+
+        new = anchor_histories(json.loads((dist / f"{name}.json").read_text()))
+        for val, (svc_name, old_hist) in anchor_histories(prev.lote).items():
+            if val not in new:
+                report.error(
+                    f"{name}: '{svc_name}' (published in sequence {prev.sequence}) is missing. "
+                    "Anchors are never deleted; append an 'untrusted' status instead"
+                )
+                continue
+            new_hist = new[val][1]
+            if new_hist[: len(old_hist)] != old_hist:
+                report.error(
+                    f"{name}: trust history of '{svc_name}' was rewritten: published {old_hist}, now {new_hist}. "
+                    "History may only be appended to"
+                )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dist", type=Path, help="also validate built lists in this directory")
+    parser.add_argument("--previous", help="URL or directory of the last published lists (needs --dist)")
+    parser.add_argument("--cert", type=Path, default=ROOT / "signer" / "list-signer.pem",
+                        help="pinned certificate the previous lists were signed with")
     args = parser.parse_args(argv)
+    if args.previous and not args.dist:
+        parser.error("--previous needs --dist")
 
     report = Report()
     now = dt.datetime.now(dt.timezone.utc)
     validate_sources(report, now)
     if args.dist:
         validate_dist(report, args.dist.resolve())
+    if args.previous:
+        cert = x509.load_pem_x509_certificate(args.cert.read_bytes())
+        validate_history(report, args.dist.resolve(), args.previous, cert, now)
     report.print()
     return 1 if report.errors else 0
 

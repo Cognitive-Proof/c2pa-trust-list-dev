@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +21,7 @@ from cryptography import x509
 
 from . import jades
 from .model import ROOT, load_config
-from .verify import fetch
+from .verify import load_signed_list
 
 NEXT_UPDATE_ALERT = dt.timedelta(days=7)
 CERT_EXPIRY_ALERT = dt.timedelta(days=60)
@@ -48,25 +47,20 @@ class Health:
         return not self.problems
 
 
-def check_list(base: str, basename: str, cert: x509.Certificate, now: dt.datetime) -> ListStatus:
+def check_list(base: str, list_cfg: dict, cert: x509.Certificate, now: dt.datetime) -> ListStatus:
+    basename = list_cfg["basename"]
     try:
-        result = jades.verify(fetch(base, f"{basename}.jws").decode("ascii"), cert, at=now)
-        if fetch(base, f"{basename}.json") != result.payload:
-            raise jades.VerificationError(".json differs from the signed payload")
-        info = json.loads(result.payload)["LoTE"]["ListAndSchemeInformation"]
-        next_update = dt.datetime.fromisoformat(info["NextUpdate"].replace("Z", "+00:00"))
+        # require_fresh=False: a stale list is reported below as a NextUpdate problem, not a bad signature.
+        signed = load_signed_list(base, list_cfg, cert, now, require_fresh=False)
     except (jades.VerificationError, OSError, KeyError, ValueError) as exc:
         return ListStatus(basename, ok=False, detail=f"verification failed: {exc}")
-    return ListStatus(
-        basename, ok=True, detail="signature OK",
-        sequence=info["LoTESequenceNumber"], next_update=next_update,
-    )
+    return ListStatus(basename, ok=True, detail="signature OK", sequence=signed.sequence, next_update=signed.next_update)
 
 
 def check(base: str, cert: x509.Certificate, now: dt.datetime, root: Path = ROOT) -> Health:
     health = Health(cert_not_after=cert.not_valid_after_utc)
     for list_cfg in load_config(root)["lists"].values():
-        status = check_list(base, list_cfg["basename"], cert, now)
+        status = check_list(base, list_cfg, cert, now)
         health.lists.append(status)
         if not status.ok:
             health.problems.append(f"{status.basename}: {status.detail}")

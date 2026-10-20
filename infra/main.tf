@@ -79,10 +79,27 @@ resource "google_kms_crypto_key_iam_member" "signer" {
   member        = google_service_account.signer.member
 }
 
-resource "google_storage_bucket_iam_member" "publisher" {
+# The publisher may CREATE anywhere in the bucket, but may overwrite or delete only under
+# v1/latest/. objectCreator has no delete permission, and replacing an existing object requires
+# delete, so v1/seq/<N>/ is write-once for this principal (not just by workflow convention).
+# Project owners can still remove history; for production, keep history in a bucket with a
+# locked retention policy (see README).
+resource "google_storage_bucket_iam_member" "publisher_create" {
+  bucket = google_storage_bucket.lists.name
+  role   = "roles/storage.objectCreator"
+  member = google_service_account.publisher.member
+}
+
+resource "google_storage_bucket_iam_member" "publisher_latest" {
   bucket = google_storage_bucket.lists.name
   role   = "roles/storage.objectAdmin"
   member = google_service_account.publisher.member
+
+  condition {
+    title       = "latest-only"
+    description = "Overwrite/delete only the current lists under v1/latest/"
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/v1/latest/\")"
+  }
 }
 
 # --- GitHub Actions -> GCP (Workload Identity Federation, no stored keys) -----

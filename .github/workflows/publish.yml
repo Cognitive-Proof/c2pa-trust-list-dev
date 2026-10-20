@@ -84,25 +84,16 @@ jobs:
         id: seq
         run: |
           set -euo pipefail
-          # Highest published LoTESequenceNumber across both lists (0 if nothing is published yet).
-          max=0
-          for list in C2PA-TRUST-LIST C2PA-TSA-TRUST-LIST; do
-            code=$(curl -s -o prev.json -w '%{http_code}' "$BASE_URL/$PREFIX/latest/$list.json?nocache=$GITHUB_RUN_ID")
-            case "$code" in
-              200) n=$(jq -r '.LoTE.ListAndSchemeInformation.LoTESequenceNumber' prev.json) ;;
-              404|403) n=0 ;;  # 403: object missing in a bucket without public list access
-              *) echo "::error::unexpected HTTP $code reading $list"; exit 1 ;;
-            esac
-            [ "$n" -gt "$max" ] && max=$n
-          done
-          echo "number=$((max + 1))" >> "$GITHUB_OUTPUT"
-          echo "Publishing sequence $((max + 1))"
+          # Highest N used anywhere under seq/ (including a half-finished upload) or in latest/, + 1.
+          n=$(python -m trustlist.sequence --bucket "$BUCKET" --prefix "$PREFIX" --base-url "$BASE_URL")
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+          echo "Publishing sequence $n"
 
       - name: Build
         run: python -m trustlist.build --out dist --sequence ${{ steps.seq.outputs.number }}
 
-      - name: Validate
-        run: python -m trustlist.validate --dist dist
+      - name: Validate (including history against the last published lists)
+        run: python -m trustlist.validate --dist dist --previous "$BASE_URL/$PREFIX/latest"
 
       - name: Authenticate as signer
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -157,6 +148,20 @@ jobs:
               --content-type="$(content_type "$f")" \
               --cache-control="public, max-age=60"
           done
+
+      - name: Check history is write-once for the publisher
+        env:
+          SEQ: ${{ steps.seq.outputs.number }}
+        run: |
+          # Overwriting an existing seq/ object needs delete, which the publisher must not have there.
+          # Same bytes, so a wrongly *successful* overwrite changes no content, but it fails this run.
+          if gcloud storage cp dist/list-signer.pem "gs://$BUCKET/$PREFIX/seq/$SEQ/list-signer.pem" \
+               --content-type=application/x-pem-file --cache-control="public, max-age=31536000, immutable" 2>err.txt; then
+            echo "::error::publisher could overwrite seq/$SEQ/list-signer.pem; history is not write-once"
+            exit 1
+          fi
+          grep -q -E "403|Forbidden|AccessDenied|does not have" err.txt || { cat err.txt; echo "::error::unexpected failure"; exit 1; }
+          echo "Overwrite of seq/$SEQ/ refused, as intended."
 
       - name: Verify published copies
         env:
