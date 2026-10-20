@@ -13,3 +13,7 @@ infra/tfplan
 
 # Never commit private keys
 *.key
+
+# Node example
+docs/examples/node_modules/
+docs/examples/package-lock.json

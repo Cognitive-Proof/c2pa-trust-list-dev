@@ -132,7 +132,7 @@ Steps:
 3. **Signing. Done.** `sign.py` and `verify.py`, with unit tests that verify against `cryptography` and a JOSE library.
 4. **Publish workflow. Done.** Push to main produces a signed list on the CDN, followed by post-publish verification.
 5. **Re-issue cron and monitoring. Done.** Scheduled re-sign before `NextUpdate`, plus an alert if the CDN copy is stale or fails to verify.
-6. **Consumer check.** Point c2patool/c2pa-rs at the published PEM, verify the JWS with a stock JOSE library, and write consumer docs in the README.
+6. **Consumer check. Done.** Point c2patool/c2pa-rs at the published PEM, verify the JWS with a stock JOSE library, and write consumer docs in the README.
 
 ## Open questions for C2PA
 

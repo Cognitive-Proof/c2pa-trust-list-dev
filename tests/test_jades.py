@@ -154,3 +154,18 @@ def test_sign_dist_refuses_nearly_expired_cert(repo, key):  # noqa: F811
     build_all(repo / "dist", sequence=1, issued_at=ISSUED, root=repo)
     with pytest.raises(SystemExit, match="Renew it"):
         sign_dist(repo / "dist", cert, jades.LocalSigner(key), ISSUED, root=repo)
+
+
+def test_write_pem_and_min_sequence(repo, key, cert, tmp_path):  # noqa: F811
+    dist = repo / "dist"
+    build_all(dist, sequence=4, issued_at=ISSUED, root=repo)
+    sign_dist(dist, cert, jades.LocalSigner(key), SIGNED, root=repo)
+
+    out = tmp_path / "anchors"
+    verify_list(str(dist), "C2PA-TRUST-LIST", cert, SIGNED, min_sequence=4, write_pem=out)
+    derived = x509.load_pem_x509_certificates((out / "C2PA-TRUST-LIST.pem").read_bytes())
+    published = x509.load_pem_x509_certificates((dist / "C2PA-TRUST-LIST.pem").read_bytes())
+    assert derived == published
+
+    with pytest.raises(jades.VerificationError, match="rollback"):
+        verify_list(str(dist), "C2PA-TRUST-LIST", cert, SIGNED, min_sequence=5)

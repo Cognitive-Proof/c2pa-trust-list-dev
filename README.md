@@ -3,8 +3,10 @@
 Development/test pipeline for publishing the C2PA Trust List and C2PA TSA Trust List as signed
 ETSI TS 119 602 JSON. See [PLAN.md](PLAN.md) for the full design.
 
-**Status:** milestones 1 to 5 are done: build and validation, GCP infrastructure, KMS HSM signing,
-publish on push to `main`, and scheduled re-issue plus monitoring. All entries are
+**Status:** all six plan milestones are done: build and validation, GCP infrastructure, KMS HSM
+signing, publish on push to `main`, scheduled re-issue and monitoring, and consumer verification.
+
+**Using the lists?** See [docs/CONSUMERS.md](docs/CONSUMERS.md). All entries are
 throwaway test CAs.
 
 ## Layout
@@ -15,7 +17,9 @@ entries/<list>/*.yaml      one file per trusted entity (schema: schemas/entry.sc
 certs/<list>/<entity>/     trust anchor certificates (PEM, one per file)
 schemas/trust-list/        vendored from c2pa-org/conformance (see SOURCE)
 trustlist/                 build, validate, sign (JAdES/JWS via KMS) and verify
-tools/make_test_ca.py      generates throwaway test CA certs
+tools/make_test_ca.py      generates throwaway test CA certs (--keep-key for e2e checks)
+tools/make_test_signer.py  issues a test C2PA claim-signing cert under a CA whose key you hold
+docs/                      consumer guide and a Node (jose) verification example
 tools/devcert.py           creates the self-signed dev signer cert via Cloud KMS
 signer/list-signer.pem     list-signing certificate (public); pin this to verify signatures
 infra/                     Terraform: KMS HSM key, GitHub OIDC federation, service accounts, bucket
