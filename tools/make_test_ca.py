@@ -1,8 +1,9 @@
 """Generate a throwaway self-signed ECC P-384 CA certificate for test entries.
 
-The private key is discarded. These certificates exist only so the dev trust list has content.
+The private key is discarded unless --keep-key is given (e.g. to issue test signing certs for an
+end-to-end validator check). Never commit a kept key.
 
-Usage: python tools/make_test_ca.py "Example CA Alpha Root" "Example CA Alpha" certs/claim-signing/example-ca-alpha/root.pem
+Usage: python tools/make_test_ca.py "Example CA Alpha Root" "Example CA Alpha" certs/claim-signing/example-ca-alpha/root.pem [--keep-key /path/outside/repo.key]
 """
 
 import datetime as dt
@@ -15,8 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 
-def make_ca(common_name: str, org: str, years: int = 25) -> x509.Certificate:
-    key = ec.generate_private_key(ec.SECP384R1())
+def make_ca(common_name: str, org: str, years: int = 25, key: ec.EllipticCurvePrivateKey | None = None) -> x509.Certificate:
+    key = key or ec.generate_private_key(ec.SECP384R1())
     name = x509.Name(
         [
             x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
@@ -49,9 +50,24 @@ def make_ca(common_name: str, org: str, years: int = 25) -> x509.Certificate:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        sys.exit(__doc__)
-    cn, org, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(make_ca(cn, org).public_bytes(serialization.Encoding.PEM))
-    print(f"wrote {out}")
+    import argparse
+
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("common_name")
+    parser.add_argument("org")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--keep-key", type=Path)
+    args = parser.parse_args()
+
+    key = ec.generate_private_key(ec.SECP384R1())
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(make_ca(args.common_name, args.org, key=key).public_bytes(serialization.Encoding.PEM))
+    print(f"wrote {args.out}")
+    if args.keep_key:
+        if args.keep_key.resolve().is_relative_to(Path(__file__).resolve().parent.parent):
+            sys.exit("refusing to write a private key inside the repository")
+        args.keep_key.write_bytes(
+            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        )
+        args.keep_key.chmod(0o600)
+        print(f"kept key at {args.keep_key}")

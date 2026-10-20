@@ -1,0 +1,14 @@
+# TEST DATA: throwaway certificate. Its private key was kept outside the repo (never committed) to
+# issue a C2PA signing certificate for the end-to-end c2patool check in docs/CONSUMERS.md.
+name: Example CA Gamma (TEST)
+info_uri: https://gamma.example.com/c2pa
+contact: mailto:pki@gamma.example.com
+address:
+  street: 4 Example Lane
+  locality: Ogdenville
+  country: US
+services:
+  - cert: certs/claim-signing/example-ca-gamma/root-g1.pem
+    status_history:
+      - status: trusted
+        since: "2026-10-20T00:00:00Z"

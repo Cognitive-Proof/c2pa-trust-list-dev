@@ -10,3 +10,6 @@ infra/*.tfstate
 infra/*.tfstate.*
 infra/.terraform.tfstate.lock.info
 infra/tfplan
+
+# Never commit private keys
+*.key
