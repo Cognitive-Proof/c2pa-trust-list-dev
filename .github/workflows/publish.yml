@@ -153,15 +153,20 @@ jobs:
         env:
           SEQ: ${{ steps.seq.outputs.number }}
         run: |
+          set -uo pipefail
           # Overwriting an existing seq/ object needs delete, which the publisher must not have there.
-          # Same bytes, so a wrongly *successful* overwrite changes no content, but it fails this run.
-          if gcloud storage cp dist/list-signer.pem "gs://$BUCKET/$PREFIX/seq/$SEQ/list-signer.pem" \
-               --content-type=application/x-pem-file --cache-control="public, max-age=31536000, immutable" 2>err.txt; then
-            echo "::error::publisher could overwrite seq/$SEQ/list-signer.pem; history is not write-once"
+          # Judge by outcome, not error text: the object's generation must not change. Same bytes, so
+          # even a wrongly successful overwrite changes no content (but it fails this run).
+          obj="gs://$BUCKET/$PREFIX/seq/$SEQ/list-signer.pem"
+          before=$(gcloud storage objects describe "$obj" --format='value(generation)')
+          if gcloud storage cp dist/list-signer.pem "$obj" --content-type=application/x-pem-file \
+               --cache-control="public, max-age=31536000, immutable"; then
+            echo "::error::publisher could overwrite $obj; history is not write-once"
             exit 1
           fi
-          grep -q -E "403|Forbidden|AccessDenied|does not have" err.txt || { cat err.txt; echo "::error::unexpected failure"; exit 1; }
-          echo "Overwrite of seq/$SEQ/ refused, as intended."
+          after=$(gcloud storage objects describe "$obj" --format='value(generation)')
+          [ -n "$before" ] && [ "$before" = "$after" ] || { echo "::error::generation changed ($before -> $after)"; exit 1; }
+          echo "Overwrite of seq/$SEQ/ refused; generation $after unchanged."
 
       - name: Verify published copies
         env:

@@ -46,7 +46,7 @@ jobs:
           set -u
           python tools/node_example_fixtures.py "$RUNNER_TEMP/fx"
           cd docs/examples && npm install --no-audit --no-fund
-          expect() { want=$1; shift; node verify.mjs "$@"; got=$?; [ "$got" = "$want" ] || { echo "::error::expected exit $want, got $got for $*"; exit 1; }; }
+          expect() { want=$1; shift; if node verify.mjs "$@"; then got=0; else got=$?; fi; [ "$got" = "$want" ] || { echo "::error::expected exit $want, got $got for $*"; exit 1; }; }
           expect 0 "$RUNNER_TEMP/fx/good"    "$RUNNER_TEMP/fx/good/signer.pem" 9
           expect 1 "$RUNNER_TEMP/fx/good"    "$RUNNER_TEMP/fx/good/signer.pem" 10
           expect 1 "$RUNNER_TEMP/fx/expired" "$RUNNER_TEMP/fx/expired/signer.pem"
