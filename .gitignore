@@ -3,3 +3,9 @@ __pycache__/
 .pytest_cache/
 dist/
 .DS_Store
+
+# Terraform
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/.terraform.tfstate.lock.info
