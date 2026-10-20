@@ -1,0 +1,159 @@
+name: Sign and publish
+
+# Push to main -> build -> validate -> sign with the Cloud KMS HSM key -> upload -> verify from
+# the public URL. GCP credentials come from Workload Identity Federation, which only accepts
+# tokens for main of this repo running in the "production" environment.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "entries/**"
+      - "certs/**"
+      - "config/**"
+      - "signer/**"
+      - "schemas/**"
+      - "trustlist/**"
+      - "requirements.txt"
+      - ".github/workflows/publish.yml"
+  workflow_dispatch:
+
+# One publish at a time, never cancelled midway, so sequence numbers stay monotonic.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BUCKET: ${{ vars.GCP_BUCKET }}
+      BASE_URL: ${{ vars.GCP_PUBLIC_BASE_URL }}
+      PREFIX: v1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      - name: Next sequence number
+        id: seq
+        run: |
+          set -euo pipefail
+          # Highest published LoTESequenceNumber across both lists (0 if nothing is published yet).
+          max=0
+          for list in C2PA-TRUST-LIST C2PA-TSA-TRUST-LIST; do
+            code=$(curl -s -o prev.json -w '%{http_code}' "$BASE_URL/$PREFIX/latest/$list.json?nocache=$GITHUB_RUN_ID")
+            case "$code" in
+              200) n=$(jq -r '.LoTE.ListAndSchemeInformation.LoTESequenceNumber' prev.json) ;;
+              404|403) n=0 ;;  # 403: object missing in a bucket without public list access
+              *) echo "::error::unexpected HTTP $code reading $list"; exit 1 ;;
+            esac
+            [ "$n" -gt "$max" ] && max=$n
+          done
+          echo "number=$((max + 1))" >> "$GITHUB_OUTPUT"
+          echo "Publishing sequence $((max + 1))"
+
+      - name: Build
+        run: python -m trustlist.build --out dist --sequence ${{ steps.seq.outputs.number }}
+
+      - name: Validate
+        run: python -m trustlist.validate --dist dist
+
+      - name: Authenticate as signer
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SIGNER_SERVICE_ACCOUNT }}
+
+      - name: Sign (Cloud KMS HSM)
+        run: python -m trustlist.sign --dist dist --kms-key-version "${{ vars.GCP_KMS_KEY_VERSION }}"
+
+      - name: Verify locally
+        run: |
+          python -m trustlist.verify --dist dist
+          cp signer/list-signer.pem dist/list-signer.pem
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-trust-lists-${{ steps.seq.outputs.number }}
+          path: dist/
+
+      - name: Authenticate as publisher
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PUBLISHER_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Upload
+        env:
+          SEQ: ${{ steps.seq.outputs.number }}
+        run: |
+          set -euo pipefail
+          content_type() {
+            case "$1" in
+              *.json) echo "application/json" ;;
+              *.jws)  echo "application/jose" ;;
+              *.pem)  echo "application/x-pem-file" ;;
+            esac
+          }
+          # Versioned copy: immutable. --if-generation-match=0 fails if this sequence already exists.
+          for f in dist/*; do
+            gcloud storage cp "$f" "gs://$BUCKET/$PREFIX/seq/$SEQ/$(basename "$f")" \
+              --if-generation-match=0 \
+              --content-type="$(content_type "$f")" \
+              --cache-control="public, max-age=31536000, immutable"
+          done
+          # Latest: short cache. Signatures first, so a .jws is never older than the .json beside it
+          # for longer than the upload takes. Consumers should treat the .jws payload as authoritative.
+          for f in dist/*.jws dist/*.json dist/*.pem; do
+            gcloud storage cp "$f" "gs://$BUCKET/$PREFIX/latest/$(basename "$f")" \
+              --content-type="$(content_type "$f")" \
+              --cache-control="public, max-age=60"
+          done
+
+      - name: Verify published copies
+        env:
+          SEQ: ${{ steps.seq.outputs.number }}
+        run: |
+          set -euo pipefail
+          # Fresh, never-cached objects over public HTTPS.
+          python -m trustlist.verify --base-url "$BASE_URL/$PREFIX/seq/$SEQ"
+          # latest/ may be edge-cached, so compare stored hashes with the versioned copy instead.
+          for f in dist/*; do
+            name=$(basename "$f")
+            a=$(gcloud storage objects describe "gs://$BUCKET/$PREFIX/seq/$SEQ/$name" --format='value(md5_hash)')
+            b=$(gcloud storage objects describe "gs://$BUCKET/$PREFIX/latest/$name" --format='value(md5_hash)')
+            [ "$a" = "$b" ] || { echo "::error::latest/$name differs from seq/$SEQ/$name"; exit 1; }
+          done
+
+      - name: Summary
+        env:
+          SEQ: ${{ steps.seq.outputs.number }}
+        run: |
+          {
+            echo "## Published sequence $SEQ"
+            echo
+            echo "| File | Latest | This version |"
+            echo "|---|---|---|"
+            for f in dist/*; do
+              n=$(basename "$f")
+              echo "| \`$n\` | [latest]($BASE_URL/$PREFIX/latest/$n) | [seq/$SEQ]($BASE_URL/$PREFIX/seq/$SEQ/$n) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

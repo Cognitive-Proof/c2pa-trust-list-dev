@@ -71,6 +71,31 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `C2PA-TRUST-LIST.pem` | currently trusted anchors only (legacy format, same layout as conformance-public) |
 | `C2PA-TSA-TRUST-LIST.json` / `.pem` | same, for TSA anchors |
 
+## Published lists
+
+Pushing to `main` (changes under `entries/`, `certs/`, `config/`, `signer/`, `schemas/` or `trustlist/`)
+runs [publish.yml](.github/workflows/publish.yml). It can also be run manually (*Run workflow*). It
+does the following:
+1. Takes the next `LoTESequenceNumber` (highest published + 1).
+2. Builds and validates both lists.
+3. Signs them with the KMS HSM key.
+4. Uploads them.
+5. Verifies the public copies.
+
+| URL | Caching |
+|---|---|
+| `https://storage.googleapis.com/trust-list-c2pa-dev-lists/v1/latest/<file>` | 60 s |
+| `https://storage.googleapis.com/trust-list-c2pa-dev-lists/v1/seq/<N>/<file>` | immutable, never overwritten |
+
+Files: `C2PA-TRUST-LIST.{json,jws,pem}`, `C2PA-TSA-TRUST-LIST.{json,jws,pem}`, `list-signer.pem`.
+
+Treat the payload inside the `.jws` as authoritative. During an upload, `latest/*.json` can briefly
+lag its `.jws`. To check the published lists:
+
+```bash
+.venv/bin/python -m trustlist.verify --base-url https://storage.googleapis.com/trust-list-c2pa-dev-lists/v1/latest
+```
+
 ## Signing and verifying
 
 ```bash
@@ -142,4 +167,3 @@ only, so the bucket can be public. The Terraform outputs are stored as `GCP_*` G
 variables. GitHub can get credentials only for `main` of this repo running in the `production`
 environment.
 
-Lists will be served from `https://storage.googleapis.com/trust-list-c2pa-dev-lists/`.
