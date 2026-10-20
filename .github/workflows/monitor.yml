@@ -1,0 +1,80 @@
+name: Monitor published lists
+
+# Independent of the publish path: no GCP credentials, only the public URL and the pinned signer
+# cert. Alerts by failing the run (GitHub emails on scheduled-run failures) and by keeping one open
+# issue labelled "monitor-alert", which is closed automatically once checks pass again.
+
+on:
+  schedule:
+    - cron: "41 */6 * * *" # every 6 hours
+  workflow_run:
+    workflows: ["Sign and publish"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Override the URL to check (e.g. a bad one, to test alerting)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: true
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: monitor-alert
+      TITLE: "Published trust lists are unhealthy"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Check
+        id: check
+        continue-on-error: true
+        env:
+          BASE_URL_OVERRIDE: ${{ inputs.base_url }}
+        run: |
+          rc=0
+          python -m trustlist.monitor --base-url "${BASE_URL_OVERRIDE:-${{ vars.GCP_PUBLIC_BASE_URL }}/v1/latest}" --report report.md || rc=$?
+          [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: Open or update alert issue
+        if: steps.check.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          gh label create "$LABEL" --color B60205 --description "Automated trust list monitor alert" --force
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          { echo "Monitor run: $run_url"; echo; cat report.md 2>/dev/null || echo "(no report: the check crashed, see the run log)"; } > body.md
+          existing=$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --label "$LABEL" --body-file body.md
+          fi
+
+      - name: Close alert issue on recovery
+        if: steps.check.outcome == 'success'
+        run: |
+          set -euo pipefail
+          for n in $(gh issue list --label "$LABEL" --state open --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Recovered: checks passing again (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+          done
+
+      - name: Fail the run on problems
+        if: steps.check.outcome == 'failure'
+        run: exit 1

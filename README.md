@@ -3,9 +3,8 @@
 Development/test pipeline for publishing the C2PA Trust List and C2PA TSA Trust List as signed
 ETSI TS 119 602 JSON. See [PLAN.md](PLAN.md) for the full design.
 
-**Status:** milestones 1 to 3 are done: build and validation, the GCP infrastructure and dev signer
-certificate, and signing/verification through the KMS HSM key. The publish workflow (milestone 4)
-is next. All entries are
+**Status:** milestones 1 to 5 are done: build and validation, GCP infrastructure, KMS HSM signing,
+publish on push to `main`, and scheduled re-issue plus monitoring. All entries are
 throwaway test CAs.
 
 ## Layout
@@ -95,6 +94,22 @@ lag its `.jws`. To check the published lists:
 ```bash
 .venv/bin/python -m trustlist.verify --base-url https://storage.googleapis.com/trust-list-c2pa-dev-lists/v1/latest
 ```
+
+## Re-issue and monitoring
+
+- **Daily re-issue (06:17 UTC):** [publish.yml](.github/workflows/publish.yml) checks the published lists. It
+  re-signs and republishes (new sequence number, same content) when any list has fewer than 10 days
+  until `NextUpdate`, or is missing or fails to verify. With the 30-day `NextUpdate`, that's about
+  every 20 days.
+- **Monitor (every 6 hours, and after each publish):** [monitor.yml](.github/workflows/monitor.yml) uses only the
+  public URL and the pinned cert. It fails if any of these is true:
+  - a list doesn't verify;
+  - `NextUpdate` is less than 7 days away (re-issue isn't working);
+  - the signer cert has less than 60 days left (publishing refuses at 30).
+- **On failure,** the run fails and GitHub emails you. The monitor also opens one issue labelled
+  `monitor-alert`, or comments on it if it's already open. The issue closes itself when checks pass again.
+- **Run checks by hand:** `python -m trustlist.monitor --base-url <url>`. Add `--reissue-due-days N` to get
+  only the re-issue decision.
 
 ## Signing and verifying
 
