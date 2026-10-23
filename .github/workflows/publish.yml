@@ -1,9 +1,11 @@
 name: Sign and publish
 
 # Push to main -> build -> validate -> sign with the Cloud KMS HSM key -> upload -> verify from
-# the public URL. A daily schedule re-issues the lists (new sequence number, same content) when
-# NextUpdate is within REISSUE_DUE_DAYS, so the published lists never go stale. GCP credentials come from Workload Identity Federation, which only accepts
-# tokens for main of this repo running in the "production" environment.
+# the public URL. A list is only signed and published when its content differs from the published
+# one, when NextUpdate is within REISSUE_DUE_DAYS (the daily schedule keeps the lists from going
+# stale), when a published list is missing or fails to verify, or when forced. GCP credentials come
+# from Workload Identity Federation, which only accepts tokens for main of this repo running in the
+# "production" environment.
 
 on:
   push:
@@ -20,6 +22,11 @@ on:
   schedule:
     - cron: "17 6 * * *" # daily, 06:17 UTC
   workflow_dispatch:
+    inputs:
+      force_resign:
+        description: "Sign and publish even if the content is unchanged and not due (e.g. after a signer certificate or KMS key change)"
+        type: boolean
+        default: false
 
 # One publish at a time, never cancelled midway, so sequence numbers stay monotonic.
 concurrency:
@@ -36,24 +43,35 @@ jobs:
       publish: ${{ steps.due.outputs.due }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'schedule'
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: github.event_name == 'schedule'
         with:
           python-version: "3.13"
           cache: pip
       - id: due
         env:
           REISSUE_DUE_DAYS: "10"
+          FORCE: ${{ inputs.force_resign }}
+          LATEST_URL: ${{ vars.GCP_PUBLIC_BASE_URL }}/v1/latest
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          if [ "$FORCE" = "true" ]; then
+            echo "Forced: publishing."
             echo "due=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           pip install -r requirements.txt
-          python -m trustlist.monitor --base-url "${{ vars.GCP_PUBLIC_BASE_URL }}/v1/latest" \
-            --reissue-due-days "$REISSUE_DUE_DAYS" | tee -a "$GITHUB_OUTPUT"
+          # Build with a placeholder sequence: only the content is compared, not sequence or times.
+          python -m trustlist.build --out "$RUNNER_TEMP/preview" --sequence 1
+          python -m trustlist.validate --dist "$RUNNER_TEMP/preview"
+          changed=$(python -m trustlist.changed --dist "$RUNNER_TEMP/preview" --previous "$LATEST_URL" | sed -n 's/^changed=//p')
+          due=$(python -m trustlist.monitor --base-url "$LATEST_URL" --reissue-due-days "$REISSUE_DUE_DAYS" | sed -n 's/^due=//p')
+          echo "content changed: $changed; re-issue due: $due"
+          if [ "$changed" = "true" ] || [ "$due" = "true" ]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing to publish: content is unchanged and NextUpdate is more than $REISSUE_DUE_DAYS days away. Run with force_resign to publish anyway." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   publish:
     needs: decide

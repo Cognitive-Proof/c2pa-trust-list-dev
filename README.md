@@ -80,13 +80,21 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## Published lists
 
 Pushing to `main` (changes under `entries/`, `certs/`, `config/`, `signer/`, `schemas/` or `trustlist/`)
-runs [publish.yml](.github/workflows/publish.yml). It can also be run manually (*Run workflow*). It
-does the following:
+runs [publish.yml](.github/workflows/publish.yml). It can also be run manually (*Run workflow*).
+
+First it decides whether to publish at all. It builds the lists and compares their content with the
+verified published lists, ignoring sequence number, issue time and `NextUpdate`. It publishes if the
+content differs, a published list is missing or fails to verify, `NextUpdate` is less than 10 days
+away, or the manual run has *force_resign* ticked (use it after a signer certificate or KMS key
+change). Otherwise the run ends and the step summary says so, so a change that doesn't touch the
+lists (a docs or test edit) doesn't use up a sequence number. When it publishes, it does the
+following:
 1. Takes the next `LoTESequenceNumber`: one more than the highest N with any object under `seq/N/`
    or in `latest/`. A half-finished upload leaves its number used, so numbers always increase but
    may skip.
-2. Builds and validates both lists, including the history check against `latest/`.
-3. Signs them with the KMS HSM key.
+2. Builds and validates both lists, including the history check against `latest/`. Validation also rejects duplicate JSON object keys and floating-point numbers in the built lists (RFC 7493 I-JSON).
+3. Signs them with the KMS HSM key. Every `asymmetricSign` call sends a CRC32C of the digest and checks
+   the CRC32C, key version and signature in the response, so corruption in transit fails the run.
 4. Uploads them.
 5. Checks that the publisher cannot overwrite the new `seq/N/` files.
 6. Verifies the public copies.

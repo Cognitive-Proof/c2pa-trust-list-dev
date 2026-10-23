@@ -32,6 +32,16 @@ class VerificationError(Exception):
     pass
 
 
+class SigningError(Exception):
+    pass
+
+
+def crc32c(data: bytes) -> int:
+    import google_crc32c
+
+    return google_crc32c.value(data)
+
+
 def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -52,14 +62,32 @@ class Signer(Protocol):
 class KmsSigner:
     """Signs through Cloud KMS asymmetricSign; the private key never leaves the HSM."""
 
-    def __init__(self, key_version: str) -> None:
-        from google.cloud import kms
-
+    def __init__(self, key_version: str, client=None) -> None:
         self.key_version = key_version
-        self.client = kms.KeyManagementServiceClient()
+        if client is None:
+            from google.cloud import kms
+
+            client = kms.KeyManagementServiceClient()
+        self.client = client
 
     def sign_digest(self, sha384_digest: bytes) -> bytes:
-        resp = self.client.asymmetric_sign(request={"name": self.key_version, "digest": {"sha384": sha384_digest}})
+        # CRC32C both ways (https://cloud.google.com/kms/docs/data-integrity-guidelines) so corruption
+        # between us and KMS is an error rather than a bad signature.
+        resp = self.client.asymmetric_sign(
+            request={
+                "name": self.key_version,
+                "digest": {"sha384": sha384_digest},
+                "digest_crc32c": crc32c(sha384_digest),
+            }
+        )
+        if not resp.verified_digest_crc32c:
+            raise SigningError("KMS did not receive the digest intact (digest CRC32C mismatch)")
+        if resp.name != self.key_version:
+            raise SigningError(f"KMS signed with {resp.name!r}, expected {self.key_version!r}")
+        # proto-plus returns an int; older client versions return an Int64Value wrapper.
+        expected = getattr(resp.signature_crc32c, "value", resp.signature_crc32c)
+        if expected != crc32c(resp.signature):
+            raise SigningError("KMS signature was corrupted in transit (signature CRC32C mismatch)")
         return resp.signature
 
 
