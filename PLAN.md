@@ -1,144 +1,182 @@
-# C2PA Trust List publishing pipeline: plan
+# CAWG Testnet Trust Registry Plan
 
-Target repo: `Cognitive-Proof/c2pa-trust-list-dev` (private, currently empty). This is a test or dev setup.
+Dec 11, 2026 · @Matthew
 
-## What the specs require
+A verifier trusts a credential's issuer for a scope only when the signed testnet directory names an authority for that scope and that authority's TRQP registry answers `authorized: true`. The registries and the directory work for any W3C credential type; each type plugs in as a credential profile, and the identity claims aggregation credential (ICA) from CAWG is the first. Each authority manages its own issuer records, the testnet operator manages only the directory, and individual credentials are revoked through their status lists. The first milestone is authorize → verify → withdraw → verify again with an ICA, with the issuer change made only in the film registry.
 
-- **Format.** The C2PA Trust List and the C2PA TSA Trust List are **ETSI TS 119 602 "List of Trusted Entities" (LoTE) JSON**, constrained by `c2pa-org/conformance/schemas/trust-list/c2pa-trust-list-extensions.schema.json`.
-  - `ServiceStatus` must be `http://c2pa.org/conformance/trust-list/trusted` or `.../untrusted`.
-  - `ServiceHistory` records when an anchor was added or removed from trust.
-  - Spec 2.3 needs this history for long-term validation: signatures that chain to an anchor that is no longer trusted can still validate.
-- **Trust Model.** Spec section *Trust Model › Trust Lists* says each trust anchor configuration holds an X.509 cert with optional `notBefore`/`notAfter`. There are separate lists for claim-signing (EKU `1.3.6.1.4.1.62558.2.1`) and for TSAs.
-- **Existing tooling.** `conformance/scripts/convert-pem-trust-list-to-602-json.py` (and its TSA twin) already turns a PEM bundle into LoTE JSON. We start from these scripts.
-- **Certificate profiles.** Anchors should validate against the profiles in `conformance/schemas/cert-profiles/` (rootCA, intermediateCA, claimSigningIssuingCA, tsaIssuingCA).
-- **Signing format.** ETSI 119 602 JSON lists are signed with **JAdES** (the ETSI JWS profile, TS 119 182-1). In practice that's a JWS with ES256 and an `x5c` header that carries the list-signing certificate.
-- **Conformance Program.** It requires "tight access controls" and "high availability to relying parties". That maps to a protected branch plus HSM signing plus a CDN.
 
-## Architecture
 
-```
-PR (add/remove CA)  ──review──▶  main
-                                  │  GitHub Actions
-                                  ▼
-  1. build:    entries/*.yaml + certs/*.pem  ──▶  LoTE JSON (claim-signing + TSA)
-  2. validate: JSON Schema (ETSI + C2PA ext), cert-profile checks, expiry/dup checks
-  3. sign:     JAdES/JWS over the JSON, ES384 via Google Cloud KMS (HSM key)
-               auth = Workload Identity Federation (no stored GCP keys)
-  4. publish:  upload to GCS bucket (versioned path + "latest") ──▶ Cloud CDN
-  5. verify:   fetch from CDN, verify signature against published signer cert
-```
+## What changes where
 
-### Repo layout
+An issuer can be added or withdrawn without republishing the directory.
 
-```
-entries/
-  claim-signing/<ca-slug>.yaml    # TE name, address, URIs, status history
-  tsa/<ca-slug>.yaml
-certs/
-  claim-signing/<ca-slug>/*.pem   # trust anchor certs
-  tsa/<ca-slug>/*.pem
-schemas/                          # vendored copy of conformance/schemas/trust-list (pinned commit)
-trustlist/
-  build.py      # entries + certs → LoTE JSON (adapted from conformance converter)
-  validate.py   # schema + cert-profile + sanity checks
-  sign.py       # JAdES compact/detached JWS via Cloud KMS asymmetricSign
-  verify.py     # used in CI and by consumers
-signer/
-  list-signer.pem                 # public cert for the KMS key (x5c)
-.github/workflows/
-  pr.yml        # build + validate on every PR (no signing)
-  publish.yml   # on push to main: build → validate → sign → upload → verify
-  reissue.yml   # cron: re-sign with fresh ListIssueDateTime before NextUpdate
-```
+| Change | Where it happens | Example |
+| --- | --- | --- |
+| Add, suspend or withdraw an issuer's authorization | The authority's registry records, served over TRQP | The film registry withdraws an aggregator's authorization to issue ICAs for the film affiliation scope. |
+| Add or remove an authority; change an endpoint, a recognized scope, the scope mapping or the cache lifetime | The signed testnet directory | The testnet operator adds a music registry or updates its endpoint URL. |
+| Revoke an individual credential | The credential issuer's status list (`credentialStatus`, Bitstring Status List) | The aggregator revokes one ICA after finding an error in its membership claim. |
 
-### Published outputs (per list)
+## 1. Registry records
 
-| File | Purpose |
-|---|---|
-| `C2PA-TRUST-LIST.json` | unsigned LoTE (readability) |
-| `C2PA-TRUST-LIST.jws` | signed JAdES (authoritative) |
-| `C2PA-TRUST-LIST.pem` | legacy PEM bundle that c2pa-rs and other current validators consume |
-| same three for `C2PA-TSA-TRUST-LIST.*` | |
-| `list-signer.pem` | cert for verifying the signature |
+Start with two mock authorities, one film and one music, each identified by a DID that serves as its TRQP `authority_id`. Records are the same for every credential type; each authority keeps one authorization record per issuer, action and scope:
 
-Serve with CORS (`Access-Control-Allow-Origin: *`) and keep these exact file names. The C2PA Conformance Explorer (spec.c2pa.org/conformance-explorer) currently fetches them from `raw.githubusercontent.com/c2pa-org/conformance-public`, so it can switch to our URLs with no code change.
+| Field | Meaning |
+| --- | --- |
+| `authority_id` | The authority's DID |
+| `entity_id` | The credential issuer's DID |
+| `action` | What the issuer may do, as named by the credential profile, e.g. `issue` |
+| `resource` | The TRQP resource identifier for the scope, as named by the credential profile |
+| `status_history` | Append-only list of `authorized`, `suspended` or `withdrawn`, each with its effective time; a time may be in the future |
+| Approval evidence on each status entry | Reviewer identity, approval time, pull request and merge revision, derived from the approved change when building the snapshot |
 
-Path scheme: `/v1/latest/...` (short cache TTL) and `/v1/seq/<LoTESequenceNumber>/...` (immutable, long TTL).
+Records are append-only: a change adds a status entry, and CI rejects deleting a record or rewriting past entries. This is the same guard trust-list-c2pa uses for anchor history.
 
-## Google Cloud setup (one time)
+## 2. Credential profiles
 
-1. Create a project such as `c2pa-trust-list-dev`.
-2. In **Cloud KMS**, create key ring `trust-list` and key `list-signer`.
-   - Purpose `ASYMMETRIC_SIGN`, algorithm `EC_SIGN_P256_SHA256`, **protection level `HSM`**.
-   - For prod, consider `EXTERNAL`/Cloud HSM single-tenant, plus a key-rotation runbook.
-3. Get the **signer certificate from SSL.com** (see *List-signing certificate* below).
-   - The key is generated inside Cloud KMS and never leaves it.
-   - We send SSL.com a CSR signed by the KMS key, plus Cloud HSM key attestation if they ask for it.
-4. Set up **Workload Identity Federation**.
-   - Create a pool and an OIDC provider for `token.actions.githubusercontent.com`.
-   - Restrict it with `assertion.repository == 'Cognitive-Proof/c2pa-trust-list-dev' && assertion.ref == 'refs/heads/main'`.
-5. Create **service accounts**:
-   - `signer@`: `roles/cloudkms.signerVerifier` on that key only.
-   - `publisher@`: `roles/storage.objectAdmin` on the bucket.
-6. Create a **GCS bucket** with uniform access, public read, and object versioning on, then attach an HTTPS load balancer with **Cloud CDN** and a custom domain, e.g. `trust-dev.cognitiveproof.…`.
-7. Turn on audit logs for KMS sign operations.
+A credential profile is how a credential type plugs into the testnet. The registries, directory, query and pipeline stay the same; each profile defines:
 
-Store all of this as Terraform in `infra/` so prod can be reproduced.
+| A profile defines | Why |
+| --- | --- |
+| The credential type and its validation rules | The verifier checks the credential itself before asking any registry |
+| The field that sets the scope, and a pinned table from its values to TRQP resources | The credential must never choose its own authorization scope; unknown values are denied without a query |
+| The `action` and `resource` names | So authorities record authorizations in the same terms the verifier queries |
+| Its result codes | Existing codes from the credential's own spec, plus the shared `testnet.*` codes |
 
-## GitHub setup
+To add a profile: write it down, add its scope table and resources to the directory, have authorities add records for it, and rerun tests 1, 2, 4 and 6 (section 6) with its credential.
 
-- Branch protection on `main`: PR required, at least one review (CODEOWNERS), required status checks (`pr.yml`), no force-push, signed commits optional.
-- GitHub **Environment `production`**, restricted to `main`. The sign and publish jobs run in it. Required reviewers aren't available for private repos on the org's Free plan, so for now the merge to `main` is the only gate.
-- `permissions: id-token: write, contents: read` only on the publish job.
-- No long-lived secrets. Only non-secret vars: WIF provider, service accounts, key resource name, bucket.
-- Pin actions by SHA (`google-github-actions/auth`, `setup-gcloud`).
+### Profile 1: identity claims aggregation credential (ICA)
 
-## List-signing certificate
+ICAs follow CAWG Identity Assertion 1.4, section 8.1:
 
-**Decisions for this dev example:**
-- **Self-signed certificate now; SSL.com later.** The production cert will come from SSL.com, but the dev repo uses a self-signed cert on the same KMS HSM key, so only the cert file changes when we swap.
-- **Lifetime: 1 year** (`notAfter = notBefore + 365 days`).
-- **Certificate profile / EKU: left open.** The dev cert carries `digitalSignature` key usage only, with no EKU or policy OID; add them once SSL.com's profile is known.
-- **HSM attestation: out of scope.**
+- `type` includes `VerifiableCredential` and `IdentityClaimsAggregationCredential`.
+- They are signed with COSE\_Sign1 (`sig_type` `cawg.identity_claims_aggregation`).
+- The issuer is a DID whose key is in the DID document's `assertionMethod`; did:web is recommended.
+- The spec allows VC Data Model 1.1 or 2.0. The testnet accepts 2.0 only.
 
-Steps:
-1. **Key.** Create the Cloud KMS HSM key: `EC_SIGN_P384_SHA384` (JWS `ES384`), matching SSL.com's ECC P-384 C2PA root. Fall back to P-256/`ES256` if SSL.com's profile requires it.
-2. **Self-signed dev cert.** A Python tool, `tools/devcert.py`, builds the certificate with `cryptography`. It signs the TBS bytes through KMS `asymmetricSign` and assembles the DER, so the private key never leaves the HSM.
-   - Subject: `CN=C2PA Trust List Signer DEV, O=Cognitive Proof`.
-   - Validity: 365 days. Key usage: `digitalSignature`, with `basicConstraints CA:false`.
-   - Output goes to `signer/list-signer.pem` (public; committed).
-3. **Later, SSL.com.** Generate a CSR from the same tool with the same KMS key, have SSL.com issue the cert, and replace `signer/list-signer.pem` plus the chain. The JWS `x5c` header then carries signer cert + intermediate.
-4. **Consumers verify.**
-   - Dev: the JWS signature against the pinned self-signed cert.
-   - Later: the `x5c` chain up to the SSL.com root, plus the profile/EKU once decided.
-5. **Avoid circular trust.** The signer cert or root is pinned *out of band*: README, docs, validator config. Never trust it just because it appears inside the list. This matters more once SSL.com issues it, because SSL.com's C2PA roots are themselves entries on the list.
-6. **Rotation.** The cert expires yearly.
-   - The publish workflow fails if the signer cert has less than 30 days left, and the re-issue cron alerts at 60 days.
-   - Renewal: new cert (same or new KMS key version); keep the old cert published alongside during overlap.
+**Scope field.** A `cawg.affiliation` entry has no field that names the organization. Its `provider.id` (should be present) and `provider.name` (must be present) identify the identity provider that attests the membership. The ICA profile therefore maps `provider.id` to a resource through its pinned table, and an unknown or missing `provider.id` is denied. The check answers: *may this aggregator issue affiliation claims attested by provider X?*
 
-## Signing detail
+**Action and resources.** `issue`, with distinct resources for film affiliation and music affiliation.
 
-1. Canonical payload: the LoTE JSON bytes exactly as published.
-2. JWS protected header: `{"alg":"ES384","typ":"JOSE","x5c":[signer cert],"sigT":<ISO time>, ...}`. Check the exact JAdES header set against ETSI TS 119 182-1 and 119 602 Annex.
-3. Compute `SHA-384(base64url(header) + "." + base64url(payload))` and call KMS `asymmetricSign` with the digest. KMS returns a DER ECDSA signature; convert it to raw r||s (96 bytes for P-384) for JWS.
-4. Emit `C2PA-TRUST-LIST.jws` (compact serialization).
-5. Verify in the same job with the public key before upload.
-6. Increment `LoTESequenceNumber` from the last published value, which is read from the bucket's `latest` so the number is monotonic even across reruns. Set `ListIssueDateTime`, and set `NextUpdate` to issue time + N days.
+**Affiliation decisions.** Evaluate every `cawg.affiliation` in `verifiedIdentities`. Report its original array index, provider ID when present, resolved scope, authority and decision. Other identity types undergo ordinary ICA validation and receive no affiliation grant. The affiliation profile requires at least one affiliation. Whole-credential testnet success requires successful ICA validation and a grant for every affiliation. A definitive failure takes precedence over an indeterminate result. Preserve every entry’s diagnostic in either case.
 
-## Milestones
+**Issuer trust.** For this milestone, scoped TRQP authorization supplies the verifier’s preconfigured issuer-trust policy. If trust cannot be established, emit `cawg.ica.untrusted_issuer` and withhold `cawg.ica.credential_valid`. The testnet result distinguishes an explicit denial from an inability to check. Signature, asset binding and credential status retain their own results.
 
-1. **Scaffold. Done (local).** Repo layout, vendored schemas, `trustlist/build.py` and `trustlist/validate.py`, throwaway test CA entries, tests, `pr.yml`.
-2. **GCP infra. Done.** Terraform for KMS HSM key, WIF, service accounts, bucket, and CDN. Manual test of `gcloud kms asymmetric-sign`. Generate the 1-year self-signed dev signer cert with `tools/devcert.py`.
-3. **Signing. Done.** `sign.py` and `verify.py`, with unit tests that verify against `cryptography` and a JOSE library.
-4. **Publish workflow. Done.** Push to main produces a signed list on the CDN, followed by post-publish verification.
-5. **Re-issue cron and monitoring. Done.** Scheduled re-sign before `NextUpdate`, plus an alert if the CDN copy is stale or fails to verify.
-6. **Consumer check. Done.** Point c2patool/c2pa-rs at the published PEM, verify the JWS with a stock JOSE library, and write consumer docs in the README.
+## 3. The signed testnet directory
 
-## Open questions for C2PA
+The directory tells verifiers which authority to ask for each scope, and how. It contains:
 
-1. **Signature format.** Should it be JAdES compact, JAdES detached, or enveloped? Do they also want a detached `.sig` over the PEM?
-2. **Signer cert.** SSL.com issues it for production; the dev repo is self-signed, 1-year lifetime, and HSM attestation is out of scope. Still open: SSL.com's certificate profile/EKU and which root it chains to.
-3. **CDN and domain.** Is Cloud CDN on GCS fine, or do they prefer Cloudflare or another CDN in front? Which domain?
-4. **Cadence.** What `NextUpdate` interval (30 days?), and are both lists (claim-signing and TSA) in scope now?
-5. **Conforming Products List.** Should the CPL (`conforming-products-list.json`) be signed and published through the same pipeline?
-6. **Source of truth.** Should this repo hold CA metadata directly, or ingest from `conformance-public`?
+- A directory type identifier and a sequence number, so a verifier can tell it apart from any other signed list and reject an older release.
+- Issue time and `NextUpdate`.
+- For each authority: its `authority_id` DID, name, TRQP endpoint, and the scopes (action plus resource) it is recognized for.
+- The credential profiles in use, each with its pinned scope table (for the ICA profile, `provider.id` → resource; see section 2).
+- The cache lifetime for authorization answers, and the request time-out.
+
+**Discovery.** TRQP recommends that an authority publish its endpoint in its DID document. For the testnet, the directory is authoritative and verifiers ignore DID-document endpoints, so that the endpoint move in test 3 has one clear source of truth.
+
+**Signing.** The directory is a compact JWS (ES384) with the JAdES `iat` signing time. It is signed with its own Cloud KMS HSM key and certificate, never the C2PA list signer. Verifiers pin that certificate and reject a directory that fails the signature, has the wrong type, is past `NextUpdate`, or has a lower sequence number than one already accepted.
+
+Persist the highest accepted sequence and its signed directory together in one atomic update. On restart, reverify the stored directory before use. Reject a different payload at the same sequence. After a failed refresh, use the last accepted directory only while the current time is strictly before its `NextUpdate`. Retain the sequence floor through expiry.
+
+**Undo.** A mistake is corrected by publishing a higher-numbered release; published releases are never overwritten.
+
+## 4. Reviewable updates
+
+For the first testnet release, each mock authority's records live in version-controlled files and change only through pull requests.
+
+**CI checks on every pull request:**
+
+- Record schema, and no duplicate records for the same authority, issuer, action and resource.
+- Every resource is a scope the directory recognizes for that authority.
+- Effective times are valid RFC 3339; future times are allowed, unlike in trust-list-c2pa.
+- History is only appended to, compared with the last published snapshot.
+
+**Enforced reviews.** Protect the film and music record paths with their respective authority owners and the directory and ownership rules with the operator. Require current approvals covering every affected owner before merge, including both authorities for a cross-authority change. Generate approval evidence from reviewed PR metadata. Validate the exact merged snapshot before activation.
+
+**Bootstrap and history.** Explicitly initialize each authority once. Thereafter require its last activated, integrity-verified snapshot as the predecessor. A missing, unreadable or invalid predecessor blocks activation. Check the full prior history prefix, including approval evidence. Require strictly increasing effective times per record and use the latest transition effective at evaluation time. Before the first effective grant, the decision is denied.
+
+**Registry snapshots.** On merge, build a complete snapshot of the authority's records and load it atomically into that authority's TRQP service, so each request sees either the previous revision or the new one. The mock TRQP service still has to be built: it answers `POST /authorization` by evaluating the records as of `context.time`, or as of now when no time is given. Each testnet answer must carry the snapshot revision, for example in its `message`, to make test failures traceable.
+
+Validate that each profile scope resolves to exactly one recognized authority before signing.
+
+**Directory releases.** Use the trust-list-c2pa pipeline: validate, sign with the directory key, upload write-once to `seq/<N>/`, verify that release, and only then advance `latest/`. Fetch the numbered JWS over the public read path and verify its signature, type, sequence, payload and freshness. Promote that exact JWS as the single authoritative latest object with a generation precondition. A failed verification leaves the prior latest object in place. The reference workflow currently updates multiple latest objects before public verification.
+
+## 5. Checks at verification time
+
+For the first release, issuer authorization is checked when the asset or credential is verified. Once a withdrawal takes effect and cached answers expire, even a previously issued credential fails the testnet authorization check. Authorization as of issuance time (`context.time` set to the credential's issuance time) is a later test case.
+
+**The query.** The verifier sends TRQP `POST /authorization` to the endpoint the directory gives for the scope:
+
+- `entity_id`: the credential issuer's DID
+- `authority_id`: the authority the directory names for the scope
+- `action`: as named by the credential profile (`issue` for ICAs)
+- `resource`: looked up in the profile's pinned scope table
+
+**Response validation and caching.** Use HTTPS to the endpoint in the accepted directory. Require a schema-valid authorization response, including a Boolean decision, valid `time_evaluated` and exact equality of all four identifiers with the request. The mock service includes its snapshot revision for diagnostics. Cache validated Boolean answers by directory identity and revision plus the four query identifiers. For current-time queries, expire each answer at the earlier of the evaluation time plus the configured TTL and the directory’s `NextUpdate`. Accepting a new directory immediately invalidates prior answers. Historical queries, when introduced, require a separate time-qualified cache policy. Errors are never cached.
+
+**Verdicts and diagnostics.** A required check with no usable answer yields an indeterminate testnet verdict unless another required check definitively fails. Both outcomes preclude success. The following shared diagnostic names are proposed testnet policy.
+
+| Observation | Testnet outcome | ICA consequence |
+| --- | --- | --- |
+| Valid matching answer with `authorized: true` | Entry authorized | Continue evaluating remaining checks |
+| Valid matching answer with `authorized: false` | Denied, `testnet.authorization.denied` | Issuer trust fails |
+| Unknown or missing provider ID | Denied, `testnet.scope.unmapped`, no query for this entry | Issuer trust fails |
+| 404 with the mock service’s documented unknown-entity problem type | Denied, `testnet.authorization.denied` | Issuer trust fails |
+| Other 404, wrong response tuple, invalid body, timeout or server failure | Indeterminate, `testnet.authorization.unavailable` | Issuer trust could not be established |
+| No usable signed directory | Indeterminate, `testnet.directory.unavailable` | Issuer trust could not be established |
+| Credential revoked | Failed, `testnet.credential.revoked` | Emit `cawg.ica.credential.revoked` and stop |
+| Required status list unreachable | Indeterminate, `testnet.revocation.unavailable` | Emit `cawg.ica.revocation.unavailable` |
+
+The mock registry assigns distinct Problem Details types for unknown entity, authority, action and resource. Interpret a generic 404 as indeterminate. In all issuer-trust failure or uncertainty cases, apply the ICA issuer-trust rule in section 2.
+
+## 6. End-to-end tests
+
+### First milestone — withdraw authorization for the same signed asset
+
+1. **Authorize and verify.** Use one signed asset with a film-only ICA, a controlled clock, a valid status list and a signed directory with a known TTL. Activate film snapshot A granting the issuer the film scope. Run the verifier from the signed asset through the live mock endpoint. Require passing ICA signature, asset binding, credential status, scoped authorization and overall verdict. Confirm the positive cache entry. A separate music-only control from the same issuer is denied.
+2. **Withdraw and verify again.** Append a withdrawal through the film authority’s review path and activate snapshot B. Keep the asset, status list, music snapshot and signed directory fixed. Exercise the warm cache before expiry, then advance the clock to the expiry boundary. Require a fresh film query returning false from B, a denied overall verdict, `testnet.authorization.denied` and `cawg.ica.untrusted_issuer`. Signature, binding and status still pass. Capture the asset and directory SHA-256 hashes, directory sequence, evaluation time, authority, scope, snapshot revision, cache hit or miss and verdict for each run. A and B are the only film snapshots needed.
+
+### Additional acceptance tests
+
+3. **Directory change with a warm grant.** Prime a positive music answer. Move the endpoint in a higher directory sequence and verify immediately. Require a query to the new endpoint. Repeat with a scope remap and with authority removal. The old grant must never authorize the entry after the new directory is accepted.
+4. **Credential revocation.** Revoke one ICA while the issuer remains authorized. Require a failed verdict and the credential-revoked codes. A second ICA from that issuer with a clear status bit still passes.
+5. **Registry failure and recovery.** With an empty or expired cache, take the registry offline. Require an indeterminate verdict, the unavailable diagnostic and no ICA success. Restore the registry and require immediate recovery. Exercise a typed unknown-entity 404, other typed and generic 404s, malformed responses, and mismatches in each echoed identifier. Only the explicit unknown-entity case yields a denial among these errors.
+6. **Scope and aggregation.** For an unknown or missing provider ID, assert zero queries for that entry and the unmapped diagnostic. Sign two fixtures containing the same film and music affiliations in opposite orders. With film granted and music denied, both yield the same denied overall verdict and the same per-provider decisions at their respective indices. With both authorized, both pass.
+7. **Persistent rollback and expiry.** Accept N then N+1, restart the verifier and serve N. Reject N. Also reject a tampered, expired, wrong-type, wrong-key or conflicting same-sequence candidate. Continue with stored N+1 only before its expiry. At its `NextUpdate`, require an indeterminate verdict even with a previously cached grant. Preserve the sequence floor across another restart.
+8. **Future transition.** Query before and at the effective time of a scheduled grant with a cold cache each time. Expect false then true. Separately prime a negative answer before the transition and require the grant to be visible by cache expiry.
+9. **Authority ownership and history.** A film-only approval cannot activate music changes. A change spanning both authorities needs both approvals. Verify per-transition provenance and reject deletion, history rewrites and missing or corrupt predecessors after bootstrap. The previous snapshot remains active.
+10. **Release promotion.** Interrupt an upload and fail public verification of a numbered release. In each case the previous latest JWS remains consumable. Retry with a fresh sequence, verify publicly, promote and compare the bytes served by latest with the verified numbered JWS.
+
+Every additional credential profile repeats tests 1, 2, 4 and 6 with profile-specific fixtures and aggregation rules. The remaining tests cover shared machinery.
+
+## Reuse from trust-list-c2pa
+
+The signing, publishing and verification code carries over; the C2PA list format does not. Develop the registry on `main` in `Cognitive-Proof/c2pa-trust-list-dev`. The `C2PA-Version` branch preserves the original C2PA implementation. Reuse the signing and publication components with a separate directory key and certificate.
+
+| Carries over | Replace or add |
+| --- | --- |
+| Cloud KMS HSM signing, keyless GitHub sign-in (Workload Identity Federation), separate signer and publisher accounts | A separate signing key and certificate for the directory |
+| Compact JWS with `iat`, pinned-certificate verification, the list-identity check (adapted to the directory type) | The ETSI TS 119 602 builder and schemas, C2PA status URIs, entry schema, PEM output and c2patool test |
+| Sequence allocation, write-once `seq/<N>/`, caller-supplied sequence floor, `NextUpdate` re-issue, the independent monitor | Persist the verifier’s sequence floor. Authorities may leave the directory, so history lives in the numbered releases, not in a never-delete rule |
+| Append-only history guard | Applied to the registry records instead of to C2PA anchors |
+| — | The mock TRQP service, the verifier's authorization step, and verify-before-advancing `latest/` |
+
+## Milestone defaults and remaining choices
+
+| # | Decision | Proposed default |
+| --- | --- | --- |
+| 1 | Which field sets the scope, per profile | ICA: `cawg.affiliation` `provider.id`, through the pinned table |
+| 2 | Directory or DID-document endpoint discovery | Directory is authoritative; DID-document endpoints ignored |
+| 3 | Mock registry problem type identifiers | Assign stable URIs for the four documented cases in section 5 |
+| 4 | Cache lifetime for authorization answers | A short fixed value set in the directory, e.g. 5 minutes |
+| 5 | Whether registry answers need more than HTTPS | HTTPS only for the testnet; signed snapshots later if needed |
+| 6 | Names of the shared result codes | The `testnet.*` names in section 5 |
+| 7 | Repository visibility | Public, so pull-request reviews can be required on the Free plan |
+| 8 | Accept VC Data Model 1.1 ICAs as well as 2.0 | 2.0 only |
+| 9 | Which credential type becomes profile 2, and when | Chosen after the ICA milestone passes |
+| 10 | Live TRQP registries, or signed per-authority lists | TRQP, for withdrawals within the cache lifetime; signed lists are simpler and work offline but only update when verifiers refresh |
+
+## Sources
+
+- [CAWG Identity Assertion 1.4](https://cawg.io/identity/1.4/) (DIF Ratified Specification, 09 December 2026): section 8.1, identity claims aggregation, including verified identity types, credential status and the `cawg.ica.*` status codes
+- [ToIP Trust Registry Query Protocol v2.0](https://trustoverip.github.io/tswg-trust-registry-protocol/approved/) (ToIP Approved Deliverable): authorization and recognition queries, identifiers and discovery
+- trust-list-c2pa: the existing signing and publishing pipeline (`Cognitive-Proof/c2pa-trust-list-dev`, private)
