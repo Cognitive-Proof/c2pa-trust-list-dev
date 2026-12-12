@@ -1,0 +1,2 @@
+-r ../requirements.txt
+cbor2==5.6.5

@@ -1,0 +1,20 @@
+{
+  "authority_id": "did:example:film",
+  "records": [
+    {
+      "entity_id": "did:jwk:eyJrdHkiOiJPS1AiLCJjcnYiOiJFZDI1NTE5IiwieCI6IkhQUi0zdVRDYkZjMTdJN2F5QTc4bmdZcXFVbzhTYzctUGVKMUNQTzZoQTgifQ",
+      "action": "issue",
+      "resource": "film.affiliation",
+      "status_history": [
+        {
+          "status": "authorized",
+          "effective_at": "2026-12-11T11:59:00Z",
+          "approved_by": "film-reviewer",
+          "approved_at": "2026-12-11T11:59:00Z",
+          "review": "mock:film/pr/1",
+          "approval_signature": "1gpHQuesILxKsIPjRpUys9F9ni61iIgWWK4b3TyPs7MnXUWFng/WfcESaDBn11HBqctt97Ji/XOA7T7eoN4BAQ=="
+        }
+      ]
+    }
+  ]
+}

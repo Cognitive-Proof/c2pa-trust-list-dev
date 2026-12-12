@@ -1,0 +1,29 @@
+{
+  "authority_id": "did:example:film",
+  "records": [
+    {
+      "entity_id": "did:jwk:eyJrdHkiOiJPS1AiLCJjcnYiOiJFZDI1NTE5IiwieCI6IkhQUi0zdVRDYkZjMTdJN2F5QTc4bmdZcXFVbzhTYzctUGVKMUNQTzZoQTgifQ",
+      "action": "issue",
+      "resource": "film.affiliation",
+      "status_history": [
+        {
+          "status": "authorized",
+          "effective_at": "2026-12-11T11:59:00Z",
+          "approved_by": "film-reviewer",
+          "approved_at": "2026-12-11T11:59:00Z",
+          "review": "mock:film/pr/1",
+          "approval_signature": "1gpHQuesILxKsIPjRpUys9F9ni61iIgWWK4b3TyPs7MnXUWFng/WfcESaDBn11HBqctt97Ji/XOA7T7eoN4BAQ=="
+        },
+        {
+          "status": "withdrawn",
+          "effective_at": "2026-12-11T12:00:01Z",
+          "approved_by": "film-reviewer",
+          "approved_at": "2026-12-11T12:00:01Z",
+          "review": "mock:film/pr/2",
+          "approval_signature": "ZM0PEcqMUgBrFD+7VDPMFpp0OztWQHgHXzvv6X8bbloSXVQCLP0Uf+wy87c5N0FTRZ8jwJawYfcpe4217zloAw=="
+        }
+      ]
+    }
+  ],
+  "predecessor": "a56ebbd7693d348981b4dd6420158749294fbae1d1fa813f22ac58e115b58399"
+}
