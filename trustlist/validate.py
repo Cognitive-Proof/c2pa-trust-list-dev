@@ -23,6 +23,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from referencing import Registry, Resource
 
+from .canonical import strict_loads
 from .model import ROOT, STATUS_URIS, load_config, load_raw_entries, parse_entity
 
 SCHEMAS = ROOT / "schemas"
@@ -170,7 +171,11 @@ def validate_dist(report: Report, dist: Path, root: Path = ROOT) -> None:
         if not json_path.is_file():
             report.error(f"{rel(json_path)}: missing")
             continue
-        lote = json.loads(json_path.read_text())
+        try:
+            lote = strict_loads(json_path.read_text())
+        except ValueError as exc:
+            report.error(f"{rel(json_path)}: {exc}")
+            continue
 
         for e in sorted(validator.iter_errors(lote), key=lambda e: list(e.path)):
             loc = "/".join(str(p) for p in e.path) or "(root)"
