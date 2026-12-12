@@ -20,3 +20,13 @@ lists:
   tsa:
     scheme_name: "C2PA TSA Trust List (DEV)"
     basename: "C2PA-TSA-TRUST-LIST"
+  cawg-identity:
+    scheme_name: "CAWG Identity Trust List (DEV / TEST)"
+    basename: "CAWG-IDENTITY-TRUST-LIST"
+    scheme_operator:
+      name: "Cognitive Proof CAWG testnet"
+      information_uri: "https://github.com/Cognitive-Proof/c2pa-trust-list-dev"
+      email: "https://github.com/Cognitive-Proof/c2pa-trust-list-dev/issues"
+      address:
+        street: "Test registry (no postal service)"
+        country: "US"

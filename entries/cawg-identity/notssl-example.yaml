@@ -1,0 +1,11 @@
+name: NotSSL Example CAWG Root (TEST)
+info_uri: https://github.com/Cognitive-Proof/ca-example-cawg
+contact: https://github.com/Cognitive-Proof/ca-example-cawg/issues
+address:
+  street: "Test CA (no postal service)"
+  country: US
+services:
+  - cert: certs/cawg-identity/notssl-example/root.pem
+    status_history:
+      - status: trusted
+        since: "2026-12-12T01:25:49Z"

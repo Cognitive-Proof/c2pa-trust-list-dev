@@ -28,7 +28,7 @@ def test_healthy(published):
     repo, dist, cert = published
     health = check(str(dist), cert, SIGNED + DAY, root=repo)
     assert health.ok, health.problems
-    assert [s.sequence for s in health.lists] == [5, 5]
+    assert [s.sequence for s in health.lists] == [5, 5, 5]
     assert not reissue_due(health, SIGNED + DAY, 10 * DAY)
     assert "No problems." in report(health, str(dist), SIGNED)
 

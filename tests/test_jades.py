@@ -175,7 +175,7 @@ def test_sign_dist_and_verify_list(repo, key, cert):  # noqa: F811
     dist = repo / "dist"
     build_all(dist, sequence=3, issued_at=ISSUED, root=repo)
     paths = sign_dist(dist, cert, jades.LocalSigner(key), SIGNED, root=repo)
-    assert sorted(p.name for p in paths) == ["C2PA-TRUST-LIST.jws", "C2PA-TSA-TRUST-LIST.jws"]
+    assert sorted(p.name for p in paths) == ["C2PA-TRUST-LIST.jws", "C2PA-TSA-TRUST-LIST.jws", "CAWG-IDENTITY-TRUST-LIST.jws"]
 
     claim, _ = lists(repo)
     assert "OK (seq 3" in verify_list(str(dist), claim, cert, SIGNED)

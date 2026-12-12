@@ -81,7 +81,7 @@ def entity_json(entity: Entity) -> dict:
 def build_lote(
     config: dict, list_id: str, entities: list[Entity], sequence: int, issued_at: dt.datetime
 ) -> dict:
-    op = config["scheme_operator"]
+    op = config["lists"][list_id].get("scheme_operator", config["scheme_operator"])
     next_update = issued_at + dt.timedelta(days=config["next_update_days"])
     return {
         "LoTE": {

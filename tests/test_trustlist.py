@@ -12,7 +12,7 @@ from cryptography.x509.oid import NameOID
 
 from tools.make_test_ca import make_ca
 from trustlist.build import build_all
-from trustlist.model import ROOT, STATUS_URIS
+from trustlist.model import ROOT, STATUS_URIS, load_config
 from trustlist.validate import Report, validate_dist, validate_sources
 
 NOW = dt.datetime(2026, 10, 20, 12, 0, tzinfo=dt.timezone.utc)
@@ -47,7 +47,7 @@ def repo(tmp_path: Path) -> Path:
     """Minimal repo: one trusted CA in each list."""
     (tmp_path / "config").mkdir()
     shutil.copy(ROOT / "config" / "lists.yaml", tmp_path / "config" / "lists.yaml")
-    for list_id in ("claim-signing", "tsa"):
+    for list_id in load_config(tmp_path)["lists"]:
         write_pem(tmp_path / f"certs/{list_id}/a/root.pem", make_ca(f"A {list_id} Root", "A"))
         write_entry(
             tmp_path, list_id, "a",
