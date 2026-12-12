@@ -8,12 +8,20 @@ from trustlist import jades
 from .credential import instant, read_asset, require
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Verifier:
-    def __init__(self, directory_jws, pin, manifest_settings, tls, fetch_status):
+    def __init__(self, directory_jws, pin, manifest_settings, tls, fetch_status, *, registry_headers=None, clock=None, max_clock_skew=dt.timedelta(0)):
         self.directory_jws = directory_jws
         self.pin = pin
         self.manifest_settings = manifest_settings
-        self.tls = tls
+        self.opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls), NoRedirect())
+        self.registry_headers = registry_headers
+        self.clock = clock
+        self.max_clock_skew = max_clock_skew
         self.fetch_status = fetch_status
         self.cache = {}
 
@@ -47,14 +55,18 @@ class Verifier:
                         require(endpoint.startswith("https://"), "expected HTTPS registry")
                         request = urllib.request.Request(endpoint, data=json.dumps(query).encode(),
                                                          headers={"Content-Type": "application/json"})
-                        with urllib.request.urlopen(request, context=self.tls, timeout=directory["timeout"]) as response:
+                        if self.registry_headers:
+                            for name, value in self.registry_headers(endpoint).items():
+                                request.add_unredirected_header(name, value)
+                        with self.opener.open(request, timeout=directory["timeout"]) as response:
                             require(response.url == endpoint, "unexpected endpoint")
                             answer = json.load(response)
                         require(all(answer[k] == v for k, v in query.items()) and type(answer["authorized"]) is bool,
                                 "invalid TRQP response")
                         evaluated = instant(answer["time_evaluated"])
-                        expiry = min(instant(directory["NextUpdate"]), evaluated + dt.timedelta(seconds=directory["ttl"]))
-                        require(evaluated <= now < expiry and answer["message"], "invalid evaluation time or revision")
+                        expiry = min(instant(directory["NextUpdate"]), min(evaluated, now) + dt.timedelta(seconds=directory["ttl"]))
+                        received = self.clock() if self.clock else now
+                        require(evaluated <= received + self.max_clock_skew and received < expiry and answer["message"], "invalid evaluation time or revision")
                         self.cache[key] = expiry, answer
                     entry.update(revision=answer["message"], evaluated=answer["time_evaluated"],
                                  verdict="authorized" if answer["authorized"] else "denied")
