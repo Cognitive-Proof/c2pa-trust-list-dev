@@ -1,0 +1,11 @@
+name: Consent-o-tron Test CAWG Root (TEST)
+info_uri: https://certs.cognitive-proof.com
+contact: https://github.com/Cognitive-Proof/c2pa-trust-list-dev/issues
+address:
+  street: "Test CA (no postal service)"
+  country: US
+services:
+  - cert: certs/cawg-identity/consent-test/root.pem
+    status_history:
+      - status: trusted
+        since: "2026-12-24T20:23:28Z"
